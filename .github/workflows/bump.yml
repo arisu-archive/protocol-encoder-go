@@ -37,7 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${GO_PACKAGE}" == "all" && -n "${INPUT_VERSION}" ]]; then
-            echo "::error::version '${INPUT_VERSION}' requires go_package arona or plana, not all" >&2
+            echo "::error::version requires go_package arona or plana, not all" >&2
             exit 1
           fi
 
@@ -47,7 +47,7 @@ jobs:
           ]'
           matrix="$(jq -c --arg pkg "${GO_PACKAGE}" '{include: [.[] | select($pkg == "all" or .go_package == $pkg)]}' <<< "${packages}")"
           if [[ "$(jq '.include | length' <<< "${matrix}")" -eq 0 ]]; then
-            echo "::error::Unknown go_package: ${GO_PACKAGE}" >&2
+            echo "::error::go_package must be all, arona or plana" >&2
             exit 1
           fi
           echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
@@ -91,8 +91,8 @@ jobs:
           curl_args=(--fail --show-error --silent --location --connect-timeout 15 --max-time 900)
 
           if [[ -n "${INPUT_VERSION}" ]]; then
-            if [[ ! "${INPUT_VERSION}" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
-              echo "Invalid version input for ${ANDROID_PACKAGE}: ${INPUT_VERSION}" >&2
+            if [[ ! "${INPUT_VERSION}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+              echo "::error::version input for ${ANDROID_PACKAGE} must be digits separated by dots, e.g. 1.75.479435" >&2
               exit 1
             fi
             printf '%s' "${INPUT_VERSION}" > "${input_dir}/version.txt"
