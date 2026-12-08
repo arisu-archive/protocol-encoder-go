@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.6.0](https://github.com/arisu-archive/protocol-encoder-go/compare/v2.5.0...v2.6.0) (2026-12-08)
+
+
+### Features
+
+* **arona:** update encoder table to 1.96.484093 ([#91](https://github.com/arisu-archive/protocol-encoder-go/issues/91)) ([3b3a2dc](https://github.com/arisu-archive/protocol-encoder-go/commit/3b3a2dcc77b57884fc9e5995475d74d2e040e5aa))
+* **plana:** update encoder table to 1.75.479435 ([#94](https://github.com/arisu-archive/protocol-encoder-go/issues/94)) ([d4aebe4](https://github.com/arisu-archive/protocol-encoder-go/commit/d4aebe4ed82b80a566e53cc81f6a1422a4d881e5))
+
+
+### Bug Fixes
+
+* **generator:** load ELF segments at their virtual addresses ([#92](https://github.com/arisu-archive/protocol-encoder-go/issues/92)) ([f9dca79](https://github.com/arisu-archive/protocol-encoder-go/commit/f9dca79c8a1f515e70585b2d1bf50130b1ec8de0))
+
 ## [2.5.0](https://github.com/arisu-archive/protocol-encoder-go/compare/v2.4.0...v2.5.0) (2026-11-22)
 
 
