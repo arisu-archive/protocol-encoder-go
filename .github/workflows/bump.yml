@@ -1,10 +1,18 @@
 name: Update encoder tables
 
 on:
-  schedule:
-    - cron: "0 * * * 1-5"
-      timezone: "Asia/Singapore"
   workflow_dispatch:
+    inputs:
+      go_package:
+        description: Encoder package to update
+        type: choice
+        options: [all, arona, plana]
+        default: all
+      version:
+        description: Exact game version to generate from (single package only); empty uses the latest published version
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -14,26 +22,46 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Select packages
+        id: plan
+        shell: bash
+        env:
+          GO_PACKAGE: ${{ inputs.go_package || 'all' }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "${GO_PACKAGE}" == "all" && -n "${INPUT_VERSION}" ]]; then
+            echo "::error::version '${INPUT_VERSION}' requires go_package arona or plana, not all" >&2
+            exit 1
+          fi
+
+          packages='[
+            {"android_package": "com.nexon.bluearchive", "go_package": "arona", "make_target": "generate-arona", "check_target": "check-arona", "output": "pkg/encoder/arona/table_gen.go"},
+            {"android_package": "com.YostarJP.BlueArchive", "go_package": "plana", "make_target": "generate-plana", "check_target": "check-plana", "output": "pkg/encoder/plana/table_gen.go"}
+          ]'
+          matrix="$(jq -c --arg pkg "${GO_PACKAGE}" '{include: [.[] | select($pkg == "all" or .go_package == $pkg)]}' <<< "${packages}")"
+          if [[ "$(jq '.include | length' <<< "${matrix}")" -eq 0 ]]; then
+            echo "::error::Unknown go_package: ${GO_PACKAGE}" >&2
+            exit 1
+          fi
+          echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
+
   update:
     name: Update ${{ matrix.go_package }}
+    needs: plan
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - android_package: com.nexon.bluearchive
-            go_package: arona
-            make_target: generate-arona
-            check_target: check-arona
-            output: pkg/encoder/arona/table_gen.go
-          - android_package: com.YostarJP.BlueArchive
-            go_package: plana
-            make_target: generate-plana
-            check_target: check-plana
-            output: pkg/encoder/plana/table_gen.go
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
     steps:
       - name: Checkout repository
@@ -55,15 +83,24 @@ jobs:
         shell: bash
         env:
           ANDROID_PACKAGE: ${{ matrix.android_package }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           input_dir="libraries/${ANDROID_PACKAGE}"
           mkdir -p "${input_dir}"
           curl_args=(--fail --show-error --silent --location --connect-timeout 15 --max-time 900)
 
-          curl "${curl_args[@]}" \
-            "https://ba.pokeguy.dev/${ANDROID_PACKAGE}/version.txt" \
-            --output "${input_dir}/version.txt"
+          if [[ -n "${INPUT_VERSION}" ]]; then
+            if [[ ! "${INPUT_VERSION}" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+              echo "Invalid version input for ${ANDROID_PACKAGE}: ${INPUT_VERSION}" >&2
+              exit 1
+            fi
+            printf '%s' "${INPUT_VERSION}" > "${input_dir}/version.txt"
+          else
+            curl "${curl_args[@]}" \
+              "https://ba.pokeguy.dev/${ANDROID_PACKAGE}/version.txt" \
+              --output "${input_dir}/version.txt"
+          fi
           version="$(tr -d '\r\n' < "${input_dir}/version.txt")"
           if [[ ! "${version}" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
             echo "Invalid version received for ${ANDROID_PACKAGE}: ${version}" >&2
