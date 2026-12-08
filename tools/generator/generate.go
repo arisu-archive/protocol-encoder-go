@@ -31,10 +31,6 @@ func run(cfg config) error {
 	if err != nil {
 		return fmt.Errorf("read library %q: %w", cfg.libraryPath, err)
 	}
-	if offset >= uint64(len(image)) || offset%4 != 0 {
-		return fmt.Errorf("dispatcher offset %#x is outside the library or unaligned", offset)
-	}
-
 	meta := metadata{
 		packageName:  cfg.packageName,
 		version:      cfg.version,

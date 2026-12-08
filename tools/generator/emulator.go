@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"debug/elf"
 	"errors"
 	"fmt"
 	"math"
@@ -12,6 +14,7 @@ import (
 const (
 	imageBase        = uint64(0x10000000)
 	pageSize         = uint64(0x1000)
+	maxSegmentEnd    = uint64(1) << 40
 	invocationCount  = routeCount * 2
 	stackStride      = uint64(0x10000)
 	executionTimeout = uint64(100000)
@@ -68,17 +71,84 @@ func extract(image []byte, offset uint64, protocols []uint32) (result extraction
 	return result, nil
 }
 
-func newEmulator(image []byte, offset uint64) (_ *emulator, err error) {
+// segment is a PT_LOAD segment: data is its file-backed part, and the rest
+// of memsz is zero-filled.
+type segment struct {
+	vaddr      uint64
+	memsz      uint64
+	data       []byte
+	executable bool
+}
+
+// loadSegments returns the PT_LOAD segments of an AArch64 ELF64 library.
+func loadSegments(image []byte) ([]segment, error) {
 	if len(image) == 0 {
 		return nil, errors.New("library is empty")
 	}
-	imageSize := uint64(len(image))
-	if imageSize > math.MaxUint64-(pageSize-1) {
-		return nil, errors.New("library is too large to map")
+	file, err := elf.NewFile(bytes.NewReader(image))
+	if err != nil {
+		return nil, fmt.Errorf("parse ELF library: %w", err)
 	}
-	imageSize = (imageSize + pageSize - 1) &^ (pageSize - 1)
+	if file.Class != elf.ELFCLASS64 || file.Data != elf.ELFDATA2LSB || file.Machine != elf.EM_AARCH64 {
+		return nil, fmt.Errorf("library is %v %v %v, want ELFCLASS64 ELFDATA2LSB EM_AARCH64", file.Class, file.Data, file.Machine)
+	}
+	var segments []segment
+	for _, prog := range file.Progs {
+		if prog.Type != elf.PT_LOAD || prog.Memsz == 0 {
+			continue
+		}
+		if prog.Filesz > prog.Memsz || prog.Off > uint64(len(image)) || prog.Filesz > uint64(len(image))-prog.Off {
+			return nil, fmt.Errorf("PT_LOAD segment at file offset %#x with file size %#x exceeds the library or its memory size %#x", prog.Off, prog.Filesz, prog.Memsz)
+		}
+		if prog.Vaddr > maxSegmentEnd || prog.Memsz > maxSegmentEnd-prog.Vaddr {
+			return nil, fmt.Errorf("PT_LOAD segment at virtual address %#x with memory size %#x is too large to map", prog.Vaddr, prog.Memsz)
+		}
+		segments = append(segments, segment{
+			vaddr:      prog.Vaddr,
+			memsz:      prog.Memsz,
+			data:       image[prog.Off : prog.Off+prog.Filesz],
+			executable: prog.Flags&elf.PF_X != 0,
+		})
+	}
+	if len(segments) == 0 {
+		return nil, errors.New("library has no PT_LOAD segments")
+	}
+	return segments, nil
+}
+
+// checkDispatcher reports an error unless offset, a virtual address relative
+// to the library's load base, is an aligned instruction inside the
+// file-backed part of an executable segment.
+func checkDispatcher(segments []segment, offset uint64) error {
+	if offset%4 != 0 {
+		return fmt.Errorf("dispatcher offset %#x is not 4-byte aligned", offset)
+	}
+	for _, seg := range segments {
+		if seg.executable && offset >= seg.vaddr && offset-seg.vaddr < uint64(len(seg.data)) {
+			return nil
+		}
+	}
+	return fmt.Errorf("dispatcher offset %#x is not inside an executable PT_LOAD segment", offset)
+}
+
+func newEmulator(image []byte, offset uint64) (_ *emulator, err error) {
+	segments, err := loadSegments(image)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkDispatcher(segments, offset); err != nil {
+		return nil, err
+	}
+	// Segments are mapped at their virtual addresses, which differ from their
+	// file offsets in libraries linked without page-padded segments.
+	spanStart, spanEnd := uint64(math.MaxUint64), uint64(0)
+	for _, seg := range segments {
+		spanStart = min(spanStart, seg.vaddr&^(pageSize-1))
+		spanEnd = max(spanEnd, (seg.vaddr+seg.memsz+pageSize-1)&^(pageSize-1))
+	}
+	imageSize := spanEnd - spanStart
 	stackSize := uint64(invocationCount) * stackStride
-	stackBase := imageBase + imageSize + pageSize
+	stackBase := imageBase + spanEnd + pageSize
 	returnTarget := stackBase + stackSize + pageSize
 
 	machine, err := uc.NewUnicorn(uc.ARCH_ARM64, uc.MODE_ARM)
@@ -90,13 +160,15 @@ func newEmulator(image []byte, offset uint64) (_ *emulator, err error) {
 			err = errors.Join(err, machine.Close())
 		}
 	}()
-	if err = machine.MemMapProt(imageBase, imageSize, uc.PROT_READ|uc.PROT_WRITE); err != nil {
+	if err = machine.MemMapProt(imageBase+spanStart, imageSize, uc.PROT_READ|uc.PROT_WRITE); err != nil {
 		return nil, fmt.Errorf("map library: %w", err)
 	}
-	if err = machine.MemWrite(imageBase, image); err != nil {
-		return nil, fmt.Errorf("load library: %w", err)
+	for _, seg := range segments {
+		if err = machine.MemWrite(imageBase+seg.vaddr, seg.data); err != nil {
+			return nil, fmt.Errorf("load segment at %#x: %w", seg.vaddr, err)
+		}
 	}
-	if err = machine.MemProtect(imageBase, imageSize, uc.PROT_READ|uc.PROT_EXEC); err != nil {
+	if err = machine.MemProtect(imageBase+spanStart, imageSize, uc.PROT_READ|uc.PROT_EXEC); err != nil {
 		return nil, fmt.Errorf("protect library: %w", err)
 	}
 	if err = machine.MemMapProt(stackBase, stackSize, uc.PROT_READ|uc.PROT_WRITE); err != nil {

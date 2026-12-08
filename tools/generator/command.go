@@ -38,7 +38,7 @@ func newCommand() *cobra.Command {
 	flags := cmd.Flags()
 	flags.StringVar(&cfg.packageName, "package", "", "output package: arona or plana")
 	flags.StringVar(&cfg.libraryPath, "library", "", "path to libil2cpp.so")
-	flags.StringVar(&cfg.offsetPath, "offset", "", "path to dispatcher offset file")
+	flags.StringVar(&cfg.offsetPath, "offset", "", "path to file holding the dispatcher's virtual address in the library")
 	flags.StringVar(&cfg.version, "version", "", "game version")
 	flags.StringVar(&cfg.outputPath, "output", "", "generated Go file")
 	flags.BoolVar(&cfg.check, "check", false, "verify output without writing")
