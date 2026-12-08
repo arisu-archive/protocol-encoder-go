@@ -1,10 +1,18 @@
 name: Update encoder tables
 
 on:
-  schedule:
-    - cron: "0 * * * 1-5"
-      timezone: "Asia/Singapore"
   workflow_dispatch:
+    inputs:
+      go_package:
+        description: Encoder package to update
+        type: choice
+        options: [all, arona, plana]
+        default: all
+      version:
+        description: Exact game version to generate from (single package only); empty uses the latest published version
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -14,26 +22,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Select packages
+        id: plan
+        shell: bash
+        env:
+          GO_PACKAGE: ${{ inputs.go_package || 'all' }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "${GO_PACKAGE}" == "all" && -n "${INPUT_VERSION}" ]]; then
+            echo "::error::version requires go_package arona or plana, not all" >&2
+            exit 1
+          fi
+
+          packages='[
+            {"android_package": "com.nexon.bluearchive", "go_package": "arona", "make_target": "generate-arona", "check_target": "check-arona", "output": "pkg/encoder/arona/table_gen.go"},
+            {"android_package": "com.YostarJP.BlueArchive", "go_package": "plana", "make_target": "generate-plana", "check_target": "check-plana", "output": "pkg/encoder/plana/table_gen.go"}
+          ]'
+          matrix="$(jq -c --arg pkg "${GO_PACKAGE}" '{include: [.[] | select($pkg == "all" or .go_package == $pkg)]}' <<< "${packages}")"
+          if [[ "$(jq '.include | length' <<< "${matrix}")" -eq 0 ]]; then
+            echo "::error::go_package must be all, arona or plana" >&2
+            exit 1
+          fi
+          echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
+
   update:
     name: Update ${{ matrix.go_package }}
+    needs: plan
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - android_package: com.nexon.bluearchive
-            go_package: arona
-            make_target: generate-arona
-            check_target: check-arona
-            output: pkg/encoder/arona/table_gen.go
-          - android_package: com.YostarJP.BlueArchive
-            go_package: plana
-            make_target: generate-plana
-            check_target: check-plana
-            output: pkg/encoder/plana/table_gen.go
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
     steps:
       - name: Checkout repository
@@ -55,15 +82,24 @@ jobs:
         shell: bash
         env:
           ANDROID_PACKAGE: ${{ matrix.android_package }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           input_dir="libraries/${ANDROID_PACKAGE}"
           mkdir -p "${input_dir}"
           curl_args=(--fail --show-error --silent --location --connect-timeout 15 --max-time 900)
 
-          curl "${curl_args[@]}" \
-            "https://ba.pokeguy.dev/${ANDROID_PACKAGE}/version.txt" \
-            --output "${input_dir}/version.txt"
+          if [[ -n "${INPUT_VERSION}" ]]; then
+            if [[ ! "${INPUT_VERSION}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+              echo "::error::version input for ${ANDROID_PACKAGE} must be digits separated by dots, e.g. 1.75.479435" >&2
+              exit 1
+            fi
+            printf '%s' "${INPUT_VERSION}" > "${input_dir}/version.txt"
+          else
+            curl "${curl_args[@]}" \
+              "https://ba.pokeguy.dev/${ANDROID_PACKAGE}/version.txt" \
+              --output "${input_dir}/version.txt"
+          fi
           version="$(tr -d '\r\n' < "${input_dir}/version.txt")"
           if [[ ! "${version}" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
             echo "Invalid version received for ${ANDROID_PACKAGE}: ${version}" >&2
@@ -113,11 +149,21 @@ jobs:
         if: steps.inputs.outputs.skip == 'false'
         run: make test-tools
 
+      - name: Create GitHub App token
+        id: app-token
+        if: steps.inputs.outputs.skip == 'false'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_CHAIN_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_CHAIN_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Create pull request
         if: steps.inputs.outputs.skip == 'false'
         uses: peter-evans/create-pull-request@v8.1.1
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ steps.app-token.outputs.token }}
           title: "feat(${{ matrix.go_package }}): update encoder table to ${{ steps.inputs.outputs.version }}"
           body: "Generated from ${{ matrix.android_package }} version ${{ steps.inputs.outputs.version }}."
           branch: "feat/update-${{ matrix.go_package }}-table-${{ steps.inputs.outputs.version }}"
