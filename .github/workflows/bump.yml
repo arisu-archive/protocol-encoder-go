@@ -13,6 +13,11 @@ on:
         type: string
         required: false
         default: ""
+      protos_version:
+        description: Exact <go_package>-protos tag (requires a single go_package)
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -34,6 +39,7 @@ jobs:
         env:
           GO_PACKAGE: ${{ inputs.go_package || 'all' }}
           VERSION: ${{ inputs.version }}
+          PROTOS_VERSION: ${{ inputs.protos_version }}
         run: |
           set -euo pipefail
           if [[ -n "${VERSION}" && "${GO_PACKAGE}" == "all" ]]; then
@@ -42,6 +48,14 @@ jobs:
           fi
           if [[ -n "${VERSION}" && ! "${VERSION}" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
             echo "Invalid version: ${VERSION}" >&2
+            exit 1
+          fi
+          if [[ -n "${PROTOS_VERSION}" && "${GO_PACKAGE}" == "all" ]]; then
+            echo "protos_version requires a single go_package (arona or plana)" >&2
+            exit 1
+          fi
+          if [[ -n "${PROTOS_VERSION}" && ! "${PROTOS_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid protos_version: ${PROTOS_VERSION}" >&2
             exit 1
           fi
           arona='{"android_package":"com.nexon.bluearchive","go_package":"arona","make_target":"generate-arona","check_target":"check-arona","output":"pkg/encoder/arona/table_gen.go"}'
@@ -107,12 +121,18 @@ jobs:
           curl "${curl_args[@]}" \
             "https://ba.pokeguy.dev/${ANDROID_PACKAGE}/${version}/offset.txt" \
             --output "${input_dir}/offset.txt"
-          if [[ ! -s "${input_dir}/offset.txt" ]]; then
+          offset="$(tr -d '[:space:]' < "${input_dir}/offset.txt")"
+          if [[ -z "${offset}" ]]; then
+            if [[ -n "${REQUESTED_VERSION}" ]]; then
+              echo "::error::Empty dispatcher offset for ${ANDROID_PACKAGE} ${version}"
+              exit 1
+            fi
             echo "skip=true" >> "${GITHUB_OUTPUT}"
             echo "version=${version}" >> "${GITHUB_OUTPUT}"
             echo "No dispatcher offset is available for ${ANDROID_PACKAGE} ${version}"
             exit 0
           fi
+          printf '%s\n' "${offset}" > "${input_dir}/offset.txt"
 
           curl "${curl_args[@]}" \
             "https://ba.pokeguy.dev/${ANDROID_PACKAGE}/${version}/libil2cpp.so" \
@@ -130,6 +150,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build build-essential
+
+      - name: Update protos dependency
+        if: steps.inputs.outputs.skip == 'false' && inputs.protos_version != ''
+        shell: bash
+        env:
+          GO_PACKAGE: ${{ matrix.go_package }}
+          PROTOS_VERSION: ${{ inputs.protos_version }}
+          GOPRIVATE: github.com/arisu-archive
+        run: |
+          set -euo pipefail
+          go get "github.com/arisu-archive/${GO_PACKAGE}-protos@${PROTOS_VERSION}"
+          go mod tidy
+          go -C tools get "github.com/arisu-archive/${GO_PACKAGE}-protos@${PROTOS_VERSION}"
+          go -C tools mod tidy
 
       - name: Generate table
         if: steps.inputs.outputs.skip == 'false'
@@ -169,4 +203,9 @@ jobs:
           delete-branch: true
           labels: needs-review
           commit-message: "feat(${{ matrix.go_package }}): update encoder table to ${{ steps.inputs.outputs.version }}"
-          add-paths: ${{ matrix.output }}
+          add-paths: |
+            ${{ matrix.output }}
+            go.mod
+            go.sum
+            tools/go.mod
+            tools/go.sum
