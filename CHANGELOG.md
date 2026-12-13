@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.7.0](https://github.com/arisu-archive/protocol-encoder-go/compare/v2.6.0...v2.7.0) (2026-12-13)
+
+
+### Features
+
+* **arona:** update encoder table to 1.96.484093 ([#97](https://github.com/arisu-archive/protocol-encoder-go/issues/97)) ([46935f4](https://github.com/arisu-archive/protocol-encoder-go/commit/46935f4e7d9d6494689bac7ab3f66e409b3574c7))
+
 ## [2.6.0](https://github.com/arisu-archive/protocol-encoder-go/compare/v2.5.0...v2.6.0) (2026-12-08)
 
 
