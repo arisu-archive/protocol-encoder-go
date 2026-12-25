@@ -8,10 +8,10 @@ github.com/arisu-archive/bluearchive-fbs-utils v0.0.0-20260824210021-d8b78076e87
 github.com/arisu-archive/bluearchive-fbs-utils v0.0.0-20260824210021-d8b78076e87f/go.mod h1:xVV8J56yx9gEu5a4x/zDMWpYyHuaoKT1pGoVA1za5X8=
 github.com/arisu-archive/mapx v1.1.0 h1:P64Cm983i6WhGPiy9m/zHRys08/MRpvwdy/eRgDxoQ8=
 github.com/arisu-archive/mapx v1.1.0/go.mod h1:5LgeqXk+dI+G0pVFd6e9W0XN4OZNnNt04mb2MsBmAX0=
-github.com/arisu-archive/plana-flatbuffers v0.12.0 h1:4SNzO/8qKPihAau9twJuenJgInEWSI/Er40x+DEeVLQ=
-github.com/arisu-archive/plana-flatbuffers v0.12.0/go.mod h1:/i8VboSMyXn1V2XVQCFR5XjEXCxBrTKD9QZSQ98bMcE=
-github.com/arisu-archive/plana-protos v1.5.4 h1:GqchsG7rgIHh1pxmmuq41ZsnDR6RKFy0u/+dPqItzkU=
-github.com/arisu-archive/plana-protos v1.5.4/go.mod h1:ZMunuxJj7l7walBPk6IA7gJ4BTSV1h1Wbmb00id/KXU=
+github.com/arisu-archive/plana-flatbuffers v0.21.0 h1:ZES0w5pwTbnrjBvhtTKd3o0luckZe8IRHuLRsRwZn3w=
+github.com/arisu-archive/plana-flatbuffers v0.21.0/go.mod h1:KFIvLBiDtH2EJIgZ1fZAgAmeyHnxudR3X4MHsr7w3OE=
+github.com/arisu-archive/plana-protos v1.11.0 h1:8GhcEKrDHGu6Eq4kSm6Rw4NPMU9576yAjlYR9YosCac=
+github.com/arisu-archive/plana-protos v1.11.0/go.mod h1:athEV0weiQEXBPoN4m1mQ6DbEOEozdlBOPLCkmv8brM=
 github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
 github.com/go-logr/logr v1.4.3 h1:CjnDlHq8ikf6E492q6eKboGOC0T8CDaOvkHCIg8idEI=
 github.com/go-logr/logr v1.4.3/go.mod h1:9T104GzyrTigFIr8wt5mBrctHMim0Nb2HLGrmQ40KvY=
