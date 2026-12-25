@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.8.0](https://github.com/arisu-archive/protocol-encoder-go/compare/v2.7.0...v2.8.0) (2026-12-25)
+
+
+### Features
+
+* **plana:** update encoder table to 1.76.488433 ([#99](https://github.com/arisu-archive/protocol-encoder-go/issues/99)) ([fd1dc5e](https://github.com/arisu-archive/protocol-encoder-go/commit/fd1dc5e24d69e47b3efbbe7da59683bab4393c90))
+
 ## [2.7.0](https://github.com/arisu-archive/protocol-encoder-go/compare/v2.6.0...v2.7.0) (2026-12-13)
 
 
