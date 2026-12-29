@@ -21,8 +21,6 @@ jobs:
         include:
           - os: ubuntu-latest
             name: Runtime library
-          - os: macos-latest
-            name: Runtime library (macOS)
           - os: windows-latest
             name: Runtime library (Windows)
     runs-on: ${{ matrix.os }}
@@ -107,12 +105,6 @@ jobs:
             Linux|linux)
               goos="linux"
               lh_os="Linux"
-              ext="tar.gz"
-              exe=""
-              ;;
-            macOS|Darwin|darwin)
-              goos="darwin"
-              lh_os="MacOS"
               ext="tar.gz"
               exe=""
               ;;
