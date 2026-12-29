@@ -178,7 +178,8 @@ jobs:
             local extract_dir="$4"
             mkdir -p "${extract_dir}"
             if [[ "${archive}" == *.zip ]]; then
-              unzip -q -o "${archive}" "${member}" -d "${extract_dir}"
+              # Git Bash can put GNU tar first on PATH. Windows ships bsdtar with ZIP support.
+              "$(cygpath -S)/tar.exe" -xf "${archive}" -C "${extract_dir}" "${member}"
             else
               tar -xzf "${archive}" -C "${extract_dir}" "${member}"
             fi
