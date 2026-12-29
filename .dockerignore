@@ -2,7 +2,11 @@
 .github/
 .gitignore
 .gitmodules
+.lefthook-local.yml
+cmake-build-*/
 compose.yml
+libraries/
 LICENSE
+NOTICE
 README.md
 renovate.json

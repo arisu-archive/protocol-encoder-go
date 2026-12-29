@@ -41,7 +41,7 @@ func TestRenderOmitsIdentityProtocols(t *testing.T) {
 	if !bytes.Contains(source, []byte("// tablegen-format-version: 1\n")) {
 		t.Errorf("render() lacks format version 1:\n%s", source)
 	}
-	for _, line := range bytes.Split(source, []byte{'\n'}) {
+	for line := range bytes.SplitSeq(source, []byte{'\n'}) {
 		if len(line) > generatedLineLimit {
 			t.Errorf("render() line length = %d, want <= %d:\n%s", len(line), generatedLineLimit, line)
 		}

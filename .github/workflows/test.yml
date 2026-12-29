@@ -8,39 +8,268 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   runtime:
-    name: Runtime library
-    runs-on: ubuntu-latest
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: Runtime library
+          - os: windows-latest
+            name: Runtime library (Windows)
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
-          cache-dependency-path: go.sum
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
 
-      - name: Test with race detector
-        run: make test-race
+      - name: Install pinned tools
+        shell: bash
+        run: |
+          set -euo pipefail
 
-      - name: Vet
-        run: make vet
+          taskfile_var() {
+            local key="$1"
+            local value
+            value="$(awk -v k="$key" '
+              /^vars:/ { in_vars = 1; next }
+              in_vars && /^[^[:space:]#]/ { in_vars = 0 }
+              in_vars && $1 == k ":" {
+                val = $2
+                sub(/\r$/, "", val)
+                print val
+                exit
+              }
+            ' Taskfile.yml)"
+            value="${value#\'}"
+            value="${value%\'}"
+            value="${value#\"}"
+            value="${value%\"}"
+            if [[ ! "${value}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+              echo "ERROR: missing or invalid ${key} in Taskfile.yml: ${value}" >&2
+              exit 1
+            fi
+            printf '%s\n' "${value}"
+          }
+
+          verify_sha256() {
+            local file="$1"
+            local checksums="$2"
+            local asset="$3"
+            local expected actual
+            expected="$(awk -v name="$asset" '
+              {
+                f = $2
+                sub(/^\*/, "", f)
+                sub(/^\.\//, "", f)
+                sub(/\r$/, "", f)
+                if (f == name) {
+                  print tolower($1)
+                  exit
+                }
+              }
+            ' "${checksums}")"
+            if [[ ! "${expected}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "ERROR: checksum entry not found for ${asset}" >&2
+              exit 1
+            fi
+            if command -v sha256sum >/dev/null 2>&1; then
+              actual="$(sha256sum "${file}" | awk '{print tolower($1)}')"
+            elif command -v shasum >/dev/null 2>&1; then
+              actual="$(shasum -a 256 "${file}" | awk '{print tolower($1)}')"
+            else
+              echo "ERROR: neither sha256sum nor shasum is available" >&2
+              exit 1
+            fi
+            if [[ ! "${actual}" =~ ^[0-9a-f]{64}$ || "${actual}" != "${expected}" ]]; then
+              echo "ERROR: SHA-256 mismatch for ${asset}: expected ${expected}, got ${actual}" >&2
+              exit 1
+            fi
+          }
+
+          case "${RUNNER_OS:-$(uname -s)}" in
+            Linux|linux)
+              goos="linux"
+              lh_os="Linux"
+              ext="tar.gz"
+              exe=""
+              ;;
+            Windows|MINGW*|MSYS*|CYGWIN*)
+              goos="windows"
+              lh_os="Windows"
+              ext="zip"
+              exe=".exe"
+              ;;
+            *)
+              echo "ERROR: unsupported OS: ${RUNNER_OS:-$(uname -s)}" >&2
+              exit 1
+              ;;
+          esac
+
+          case "${RUNNER_ARCH:-$(uname -m)}" in
+            X64|x86_64|amd64)
+              goarch="amd64"
+              lh_arch="x86_64"
+              ;;
+            ARM64|arm64|aarch64)
+              goarch="arm64"
+              lh_arch="arm64"
+              ;;
+            *)
+              echo "ERROR: unsupported architecture: ${RUNNER_ARCH:-$(uname -m)}" >&2
+              exit 1
+              ;;
+          esac
+
+          task_ver="$(taskfile_var TASK_VERSION)"
+          golangci_ver="$(taskfile_var GOLANGCI_LINT_VERSION)"
+          lefthook_ver="$(taskfile_var LEFTHOOK_VERSION)"
+          ec_ver="$(taskfile_var EDITORCONFIG_CHECKER_VERSION)"
+          pinact_ver="$(taskfile_var PINACT_VERSION)"
+
+          runner_temp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+          if command -v cygpath >/dev/null 2>&1; then
+            runner_temp="$(cygpath -u "${runner_temp}")"
+          fi
+          work_dir="$(mktemp -d "${runner_temp}/pinned-tools-work.XXXXXX")"
+          trap 'rm -rf "${work_dir}"' EXIT
+          bin_dir="${runner_temp}/pinned-tools/bin"
+          mkdir -p "${bin_dir}"
+
+          curl_args=(--fail --show-error --silent --location --retry 3 --connect-timeout 15 --max-time 180)
+
+          download_and_verify() {
+            local base_url="$1"
+            local checksum_name="$2"
+            local asset_name="$3"
+            local dest_dir="$4"
+            mkdir -p "${dest_dir}"
+            curl "${curl_args[@]}" "${base_url}/${checksum_name}" --output "${dest_dir}/${checksum_name}"
+            curl "${curl_args[@]}" "${base_url}/${asset_name}" --output "${dest_dir}/${asset_name}"
+            verify_sha256 "${dest_dir}/${asset_name}" "${dest_dir}/${checksum_name}" "${asset_name}"
+          }
+
+          extract_binary() {
+            local archive="$1"
+            local member="$2"
+            local out_name="$3"
+            local extract_dir="$4"
+            mkdir -p "${extract_dir}"
+            if [[ "${archive}" == *.zip ]]; then
+              # Git Bash can put GNU tar first on PATH. Windows ships bsdtar with ZIP support.
+              "$(cygpath -S)/tar.exe" -xf "${archive}" -C "${extract_dir}" "${member}"
+            else
+              tar -xzf "${archive}" -C "${extract_dir}" "${member}"
+            fi
+            cp "${extract_dir}/${member}" "${bin_dir}/${out_name}"
+            chmod +x "${bin_dir}/${out_name}"
+          }
+
+          # task
+          task_asset="task_${goos}_${goarch}.${ext}"
+          download_and_verify \
+            "https://github.com/go-task/task/releases/download/${task_ver}" \
+            "task_checksums.txt" \
+            "${task_asset}" \
+            "${work_dir}/task"
+          extract_binary "${work_dir}/task/${task_asset}" "task${exe}" "task${exe}" "${work_dir}/task/out"
+
+          # golangci-lint
+          golangci_bare="${golangci_ver#v}"
+          golangci_stem="golangci-lint-${golangci_bare}-${goos}-${goarch}"
+          golangci_asset="${golangci_stem}.${ext}"
+          download_and_verify \
+            "https://github.com/golangci/golangci-lint/releases/download/${golangci_ver}" \
+            "golangci-lint-${golangci_bare}-checksums.txt" \
+            "${golangci_asset}" \
+            "${work_dir}/golangci-lint"
+          extract_binary \
+            "${work_dir}/golangci-lint/${golangci_asset}" \
+            "${golangci_stem}/golangci-lint${exe}" \
+            "golangci-lint${exe}" \
+            "${work_dir}/golangci-lint/out"
+
+          # lefthook
+          lefthook_bare="${lefthook_ver#v}"
+          lefthook_asset="lefthook_${lefthook_bare}_${lh_os}_${lh_arch}${exe}"
+          download_and_verify \
+            "https://github.com/evilmartians/lefthook/releases/download/${lefthook_ver}" \
+            "lefthook_checksums.txt" \
+            "${lefthook_asset}" \
+            "${work_dir}/lefthook"
+          cp "${work_dir}/lefthook/${lefthook_asset}" "${bin_dir}/lefthook${exe}"
+          chmod +x "${bin_dir}/lefthook${exe}"
+
+          # editorconfig-checker
+          ec_asset="ec-${goos}-${goarch}.${ext}"
+          download_and_verify \
+            "https://github.com/editorconfig-checker/editorconfig-checker/releases/download/${ec_ver}" \
+            "checksums.txt" \
+            "${ec_asset}" \
+            "${work_dir}/ec"
+          extract_binary \
+            "${work_dir}/ec/${ec_asset}" \
+            "bin/ec-${goos}-${goarch}${exe}" \
+            "editorconfig-checker${exe}" \
+            "${work_dir}/ec/out"
+
+          # pinact
+          pinact_bare="${pinact_ver#v}"
+          pinact_asset="pinact_${goos}_${goarch}.${ext}"
+          download_and_verify \
+            "https://github.com/suzuki-shunsuke/pinact/releases/download/${pinact_ver}" \
+            "pinact_${pinact_bare}_checksums.txt" \
+            "${pinact_asset}" \
+            "${work_dir}/pinact"
+          extract_binary \
+            "${work_dir}/pinact/${pinact_asset}" \
+            "pinact${exe}" \
+            "pinact${exe}" \
+            "${work_dir}/pinact/out"
+
+          if command -v cygpath >/dev/null 2>&1; then
+            cygpath -w "${bin_dir}" >> "${GITHUB_PATH}"
+          else
+            printf '%s\n' "${bin_dir}" >> "${GITHUB_PATH}"
+          fi
+
+      - name: Run checks
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          GOTOOLCHAIN=local go version
+          task ci
 
   tools:
     name: Generator tools
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           submodules: recursive
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: tools/go.mod
+          cache: true
           cache-dependency-path: tools/go.sum
 
       - name: Install native build tools
@@ -48,5 +277,128 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build build-essential
 
+      - name: Install Task
+        shell: bash
+        run: |
+          set -euo pipefail
+          task_ver="$(awk '
+            /^vars:/ { in_vars = 1; next }
+            in_vars && /^[^[:space:]#]/ { in_vars = 0 }
+            in_vars && $1 == "TASK_VERSION:" {
+              val = $2
+              sub(/\r$/, "", val)
+              print val
+              exit
+            }
+          ' Taskfile.yml)"
+          task_ver="${task_ver#\'}"
+          task_ver="${task_ver%\'}"
+          task_ver="${task_ver#\"}"
+          task_ver="${task_ver%\"}"
+          if [[ ! "${task_ver}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: missing or invalid TASK_VERSION in Taskfile.yml: ${task_ver}" >&2
+            exit 1
+          fi
+          case "${RUNNER_ARCH:-$(uname -m)}" in
+            X64|x86_64|amd64) goarch="amd64" ;;
+            ARM64|arm64|aarch64) goarch="arm64" ;;
+            *) echo "ERROR: unsupported architecture: ${RUNNER_ARCH:-$(uname -m)}" >&2; exit 1 ;;
+          esac
+          work_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/task-install.XXXXXX")"
+          trap 'rm -rf "${work_dir}"' EXIT
+          bin_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pinned-tools/bin"
+          mkdir -p "${bin_dir}"
+          asset="task_linux_${goarch}.tar.gz"
+          base_url="https://github.com/go-task/task/releases/download/${task_ver}"
+          curl_args=(--fail --show-error --silent --location --retry 3 --connect-timeout 15 --max-time 180)
+          curl "${curl_args[@]}" "${base_url}/task_checksums.txt" --output "${work_dir}/task_checksums.txt"
+          curl "${curl_args[@]}" "${base_url}/${asset}" --output "${work_dir}/${asset}"
+          expected="$(awk -v name="${asset}" '{ f = $2; sub(/^\*/, "", f); sub(/^\.\//, "", f); sub(/\r$/, "", f); if (f == name) { print tolower($1); exit } }' "${work_dir}/task_checksums.txt")"
+          actual="$(sha256sum "${work_dir}/${asset}" | awk '{print tolower($1)}')"
+          if [[ ! "${expected}" =~ ^[0-9a-f]{64}$ || "${actual}" != "${expected}" ]]; then
+            echo "ERROR: SHA-256 mismatch for ${asset}: expected ${expected}, got ${actual}" >&2
+            exit 1
+          fi
+          tar -xzf "${work_dir}/${asset}" -C "${work_dir}" task
+          cp "${work_dir}/task" "${bin_dir}/task"
+          chmod +x "${bin_dir}/task"
+          printf '%s\n' "${bin_dir}" >> "${GITHUB_PATH}"
+
       - name: Test tools
-        run: make test-tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOTOOLCHAIN=local go version
+          task --version
+          task tools:ci
+
+  vulncheck:
+    name: Vulnerability scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+
+      - name: Install Task
+        shell: bash
+        run: |
+          set -euo pipefail
+          task_ver="$(awk '
+            /^vars:/ { in_vars = 1; next }
+            in_vars && /^[^[:space:]#]/ { in_vars = 0 }
+            in_vars && $1 == "TASK_VERSION:" {
+              val = $2
+              sub(/\r$/, "", val)
+              print val
+              exit
+            }
+          ' Taskfile.yml)"
+          task_ver="${task_ver#\'}"
+          task_ver="${task_ver%\'}"
+          task_ver="${task_ver#\"}"
+          task_ver="${task_ver%\"}"
+          if [[ ! "${task_ver}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: missing or invalid TASK_VERSION in Taskfile.yml: ${task_ver}" >&2
+            exit 1
+          fi
+          case "${RUNNER_ARCH:-$(uname -m)}" in
+            X64|x86_64|amd64) goarch="amd64" ;;
+            ARM64|arm64|aarch64) goarch="arm64" ;;
+            *) echo "ERROR: unsupported architecture: ${RUNNER_ARCH:-$(uname -m)}" >&2; exit 1 ;;
+          esac
+          work_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/task-install.XXXXXX")"
+          trap 'rm -rf "${work_dir}"' EXIT
+          bin_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pinned-tools/bin"
+          mkdir -p "${bin_dir}"
+          asset="task_linux_${goarch}.tar.gz"
+          base_url="https://github.com/go-task/task/releases/download/${task_ver}"
+          curl_args=(--fail --show-error --silent --location --retry 3 --connect-timeout 15 --max-time 180)
+          curl "${curl_args[@]}" "${base_url}/task_checksums.txt" --output "${work_dir}/task_checksums.txt"
+          curl "${curl_args[@]}" "${base_url}/${asset}" --output "${work_dir}/${asset}"
+          expected="$(awk -v name="${asset}" '{ f = $2; sub(/^\*/, "", f); sub(/^\.\//, "", f); sub(/\r$/, "", f); if (f == name) { print tolower($1); exit } }' "${work_dir}/task_checksums.txt")"
+          actual="$(sha256sum "${work_dir}/${asset}" | awk '{print tolower($1)}')"
+          if [[ ! "${expected}" =~ ^[0-9a-f]{64}$ || "${actual}" != "${expected}" ]]; then
+            echo "ERROR: SHA-256 mismatch for ${asset}: expected ${expected}, got ${actual}" >&2
+            exit 1
+          fi
+          tar -xzf "${work_dir}/${asset}" -C "${work_dir}" task
+          cp "${work_dir}/task" "${bin_dir}/task"
+          chmod +x "${bin_dir}/task"
+          printf '%s\n' "${bin_dir}" >> "${GITHUB_PATH}"
+
+      - name: Run vulnerability scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOTOOLCHAIN=local go version
+          task --version
+          task vulncheck

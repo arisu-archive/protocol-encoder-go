@@ -58,8 +58,8 @@ jobs:
             echo "Invalid protos_version: ${PROTOS_VERSION}" >&2
             exit 1
           fi
-          arona='{"android_package":"com.nexon.bluearchive","go_package":"arona","make_target":"generate-arona","check_target":"check-arona","output":"pkg/encoder/arona/table_gen.go"}'
-          plana='{"android_package":"com.YostarJP.BlueArchive","go_package":"plana","make_target":"generate-plana","check_target":"check-plana","output":"pkg/encoder/plana/table_gen.go"}'
+          arona='{"android_package":"com.nexon.bluearchive","go_package":"arona","generate_task":"generate:arona","check_task":"check:arona","output":"pkg/encoder/arona/table_gen.go"}'
+          plana='{"android_package":"com.YostarJP.BlueArchive","go_package":"plana","generate_task":"generate:plana","check_task":"check:plana","output":"pkg/encoder/plana/table_gen.go"}'
           case "${GO_PACKAGE}" in
             all)   include="[${arona},${plana}]" ;;
             arona) include="[${arona}]" ;;
@@ -79,15 +79,16 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
           submodules: recursive
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
+          cache: true
           cache-dependency-path: |
             go.sum
             tools/go.sum
@@ -151,6 +152,54 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build build-essential
 
+      - name: Install Task
+        if: steps.inputs.outputs.skip == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          task_ver="$(awk '
+            /^vars:/ { in_vars = 1; next }
+            in_vars && /^[^[:space:]#]/ { in_vars = 0 }
+            in_vars && $1 == "TASK_VERSION:" {
+              val = $2
+              sub(/\r$/, "", val)
+              print val
+              exit
+            }
+          ' Taskfile.yml)"
+          task_ver="${task_ver#\'}"
+          task_ver="${task_ver%\'}"
+          task_ver="${task_ver#\"}"
+          task_ver="${task_ver%\"}"
+          if [[ ! "${task_ver}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: missing or invalid TASK_VERSION in Taskfile.yml: ${task_ver}" >&2
+            exit 1
+          fi
+          case "${RUNNER_ARCH:-$(uname -m)}" in
+            X64|x86_64|amd64) goarch="amd64" ;;
+            ARM64|arm64|aarch64) goarch="arm64" ;;
+            *) echo "ERROR: unsupported architecture: ${RUNNER_ARCH:-$(uname -m)}" >&2; exit 1 ;;
+          esac
+          work_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/task-install.XXXXXX")"
+          trap 'rm -rf "${work_dir}"' EXIT
+          bin_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pinned-tools/bin"
+          mkdir -p "${bin_dir}"
+          asset="task_linux_${goarch}.tar.gz"
+          base_url="https://github.com/go-task/task/releases/download/${task_ver}"
+          curl_args=(--fail --show-error --silent --location --retry 3 --connect-timeout 15 --max-time 180)
+          curl "${curl_args[@]}" "${base_url}/task_checksums.txt" --output "${work_dir}/task_checksums.txt"
+          curl "${curl_args[@]}" "${base_url}/${asset}" --output "${work_dir}/${asset}"
+          expected="$(awk -v name="${asset}" '{ f = $2; sub(/^\*/, "", f); sub(/^\.\//, "", f); sub(/\r$/, "", f); if (f == name) { print tolower($1); exit } }' "${work_dir}/task_checksums.txt")"
+          actual="$(sha256sum "${work_dir}/${asset}" | awk '{print tolower($1)}')"
+          if [[ ! "${expected}" =~ ^[0-9a-f]{64}$ || "${actual}" != "${expected}" ]]; then
+            echo "ERROR: SHA-256 mismatch for ${asset}: expected ${expected}, got ${actual}" >&2
+            exit 1
+          fi
+          tar -xzf "${work_dir}/${asset}" -C "${work_dir}" task
+          cp "${work_dir}/task" "${bin_dir}/task"
+          chmod +x "${bin_dir}/task"
+          printf '%s\n' "${bin_dir}" >> "${GITHUB_PATH}"
+
       - name: Update protos dependency
         if: steps.inputs.outputs.skip == 'false' && inputs.protos_version != ''
         shell: bash
@@ -158,6 +207,8 @@ jobs:
           GO_PACKAGE: ${{ matrix.go_package }}
           PROTOS_VERSION: ${{ inputs.protos_version }}
           GOPRIVATE: github.com/arisu-archive
+          GOTOOLCHAIN: local
+          GOWORK: off
         run: |
           set -euo pipefail
           go get "github.com/arisu-archive/${GO_PACKAGE}-protos@${PROTOS_VERSION}"
@@ -167,19 +218,23 @@ jobs:
 
       - name: Generate table
         if: steps.inputs.outputs.skip == 'false'
-        run: make ${{ matrix.make_target }}
+        run: task ${{ matrix.generate_task }}
 
       - name: Verify generated table
         if: steps.inputs.outputs.skip == 'false'
-        run: make ${{ matrix.check_target }}
+        run: task ${{ matrix.check_task }}
 
       - name: Test runtime package
         if: steps.inputs.outputs.skip == 'false'
+        env:
+          GOTOOLCHAIN: local
+          GOWORK: off
+          GOFLAGS: -mod=readonly
         run: go test ./pkg/encoder/${{ matrix.go_package }} -count=1
 
       - name: Test generator tools
         if: steps.inputs.outputs.skip == 'false'
-        run: make test-tools
+        run: task test:tools
 
       - name: Mint GitHub App token
         id: app-token
@@ -194,7 +249,7 @@ jobs:
 
       - name: Create pull request
         if: steps.inputs.outputs.skip == 'false'
-        uses: peter-evans/create-pull-request@v8.1.1
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
         with:
           token: ${{ steps.app-token.outputs.token }}
           title: "feat(${{ matrix.go_package }}): update encoder table to ${{ steps.inputs.outputs.version }}"

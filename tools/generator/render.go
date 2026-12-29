@@ -100,7 +100,7 @@ func render(cfg config, meta metadata, protocols []uint32, result extraction) ([
 			continue
 		}
 		data.Rows = append(data.Rows, templateRow{
-			Protocol:   int32(protocol),
+			Protocol:   protocolSigned(protocol),
 			ValueLines: formatValueLines(row[:]),
 		})
 	}
@@ -110,7 +110,7 @@ func render(cfg config, meta metadata, protocols []uint32, result extraction) ([
 		return nil, fmt.Errorf("parse generated source template: %w", err)
 	}
 	var body bytes.Buffer
-	if err := tmpl.Execute(&body, data); err != nil {
+	if err = tmpl.Execute(&body, data); err != nil {
 		return nil, fmt.Errorf("execute generated source template: %w", err)
 	}
 	formatted, err := format.Source(body.Bytes())
