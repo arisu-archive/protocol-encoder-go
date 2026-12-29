@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.8.1](https://github.com/arisu-archive/protocol-encoder-go/compare/v2.8.0...v2.8.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **generator:** recompute encoder tables during verification ([#101](https://github.com/arisu-archive/protocol-encoder-go/issues/101)) ([461e9df](https://github.com/arisu-archive/protocol-encoder-go/commit/461e9df6782ecfa7da45249e162efe538ada522c))
+
 ## [2.8.0](https://github.com/arisu-archive/protocol-encoder-go/compare/v2.7.0...v2.8.0) (2026-12-25)
 
 
