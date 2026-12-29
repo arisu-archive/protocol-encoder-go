@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -90,28 +91,36 @@ func readOffset(path string) (uint64, bool, error) {
 	return offset, false, nil
 }
 
+func protocolSigned(protocol uint32) int32 {
+	return int32(protocol) //nolint:gosec // G115: Protocol IDs are signed 32-bit values carried as raw 32-bit register words.
+}
+
+func collectProtocolIDs[T ~int32](values []T) []uint32 {
+	protocols := make([]uint32, len(values))
+	for i, protocol := range values {
+		protocols[i] = uint32(protocol)
+	}
+	return protocols
+}
+
 func protocolIDs(packageName string) []uint32 {
 	var protocols []uint32
 	if packageName == "arona" {
-		values := aronaprotos.ProtocolValues()
-		protocols = make([]uint32, len(values))
-		for i, protocol := range values {
-			protocols[i] = uint32(protocol)
-		}
+		protocols = collectProtocolIDs(aronaprotos.ProtocolValues())
 	} else {
-		values := planaprotos.ProtocolValues()
-		protocols = make([]uint32, len(values))
-		for i, protocol := range values {
-			protocols[i] = uint32(protocol)
-		}
+		protocols = collectProtocolIDs(planaprotos.ProtocolValues())
 	}
 	slices.Sort(protocols)
 	return slices.Compact(protocols)
 }
 
 func hashProtocols(protocols []uint32) [sha256.Size]byte {
+	count := uint64(len(protocols))
+	if count > math.MaxUint32 {
+		panic(fmt.Sprintf("protocol count %d exceeds uint32", count))
+	}
 	data := make([]byte, 4+len(protocols)*4)
-	binary.LittleEndian.PutUint32(data, uint32(len(protocols)))
+	binary.LittleEndian.PutUint32(data, uint32(count))
 	for i, protocol := range protocols {
 		binary.LittleEndian.PutUint32(data[4+i*4:], protocol)
 	}

@@ -35,7 +35,7 @@ type emulator struct {
 	zeroStack    []byte
 }
 
-func extract(image []byte, offset uint64, protocols []uint32) (result extraction, err error) {
+func extract(image []byte, offset uint64, protocols []uint32) (_ extraction, err error) {
 	emu, err := newEmulator(image, offset)
 	if err != nil {
 		return extraction{}, err
@@ -44,31 +44,32 @@ func extract(image []byte, offset uint64, protocols []uint32) (result extraction
 		err = errors.Join(err, emu.close())
 	}()
 
-	result.rows = make(map[uint32]*[routeCount]uint32, len(protocols))
+	rows := make(map[uint32]*[routeCount]uint32, len(protocols))
 	for _, protocol := range protocols {
-		if err := emu.resetStack(); err != nil {
-			return extraction{}, fmt.Errorf("protocol %d: clear stack: %w", int32(protocol), err)
+		if err = emu.resetStack(); err != nil {
+			return extraction{}, fmt.Errorf("protocol %d: clear stack: %w", protocolSigned(protocol), err)
 		}
 		var values [routeCount]uint32
-		for crc := uint32(0); crc < routeCount; crc++ {
-			first, err := emu.invoke(crc, protocol)
+		for crc := range uint32(routeCount) {
+			var first, second uint32
+			first, err = emu.invoke(crc, protocol)
 			if err != nil {
-				return extraction{}, fmt.Errorf("protocol %d crc %d: %w", int32(protocol), crc, err)
+				return extraction{}, fmt.Errorf("protocol %d crc %d: %w", protocolSigned(protocol), crc, err)
 			}
-			second, err := emu.invoke(crc+routeCount, protocol)
+			second, err = emu.invoke(crc+routeCount, protocol)
 			if err != nil {
-				return extraction{}, fmt.Errorf("protocol %d crc %d: %w", int32(protocol), crc+routeCount, err)
+				return extraction{}, fmt.Errorf("protocol %d crc %d: %w", protocolSigned(protocol), crc+routeCount, err)
 			}
 			if first != second {
-				return extraction{}, fmt.Errorf("protocol %d is not periodic at crc %d: got %d and %d", int32(protocol), crc, first, second)
+				return extraction{}, fmt.Errorf("protocol %d is not periodic at crc %d: got %d and %d", protocolSigned(protocol), crc, first, second)
 			}
 			values[crc] = first
 		}
 		if slices.ContainsFunc(values[:], func(value uint32) bool { return value != protocol }) {
-			result.rows[protocol] = &values
+			rows[protocol] = &values
 		}
 	}
-	return result, nil
+	return extraction{rows: rows}, nil
 }
 
 // segment is a PT_LOAD segment: data is its file-backed part, and the rest
@@ -136,7 +137,7 @@ func newEmulator(image []byte, offset uint64) (_ *emulator, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkDispatcher(segments, offset); err != nil {
+	if err = checkDispatcher(segments, offset); err != nil {
 		return nil, err
 	}
 	// Segments are mapped at their virtual addresses, which differ from their
@@ -195,7 +196,10 @@ func newEmulator(image []byte, offset uint64) (_ *emulator, err error) {
 }
 
 func (e *emulator) resetStack() error {
-	return e.machine.MemWrite(e.stackBase, e.zeroStack)
+	if err := e.machine.MemWrite(e.stackBase, e.zeroStack); err != nil {
+		return fmt.Errorf("write zero stack: %w", err)
+	}
+	return nil
 }
 
 func (e *emulator) invoke(crc, protocol uint32) (uint32, error) {
@@ -219,10 +223,11 @@ func (e *emulator) invoke(crc, protocol uint32) (uint32, error) {
 	if values[0] != e.returnTarget {
 		return 0, fmt.Errorf("dispatcher stopped at %#x instead of return target %#x", values[0], e.returnTarget)
 	}
-	if values[1] > math.MaxUint32 {
-		return 0, fmt.Errorf("dispatcher returned non-uint32 value %#x", values[1])
+	result := values[1]
+	if result > math.MaxUint32 {
+		return 0, fmt.Errorf("dispatcher returned non-uint32 value %#x", result)
 	}
-	return uint32(values[1]), nil
+	return uint32(result), nil
 }
 
 func (e *emulator) close() error {

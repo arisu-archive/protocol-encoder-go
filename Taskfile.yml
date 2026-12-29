@@ -1,0 +1,611 @@
+version: '3'
+
+# Tool versions are pinned here only; CI, hooks, and local runs share these
+# tasks so versions stay aligned. Tools whose Go modules require a newer Go
+# toolchain than go.mod (task, golangci-lint, lefthook, editorconfig-checker,
+# pinact) use pinned precompiled binaries on PATH (override via e.g.
+# `task lint GOLANGCI_LINT=/path/to/golangci-lint`). Compatible tools
+# (govulncheck, actionlint, gitleaks) run via `go run ...@version` against the
+# local module cache first.
+vars:
+  TASK_VERSION: v3.55.0
+  GOLANGCI_LINT_VERSION: v2.16.0
+  LEFTHOOK_VERSION: v2.3.3
+  GOVULNCHECK_VERSION: v1.11.0
+  ACTIONLINT_VERSION: v1.7.12
+  GITLEAKS_VERSION: v8.30.1
+  EDITORCONFIG_CHECKER_VERSION: v3.11.3
+  PINACT_VERSION: v3.10.1
+  MAX_STAGED_FILE_BYTES: '1048576'
+
+  GO: go
+  TASK: task
+  CMAKE: cmake
+  UNICORN_BUILD_DIR: '{{.ROOT_DIR}}/cmake-build-unicorn'
+  GENERATOR_BIN: '{{.UNICORN_BUILD_DIR}}/generator{{exeExt}}'
+  ARONA_INPUT_DIR: libraries/com.nexon.bluearchive
+  PLANA_INPUT_DIR: libraries/com.YostarJP.BlueArchive
+  ARONA_OUTPUT: pkg/encoder/arona/table_gen.go
+  PLANA_OUTPUT: pkg/encoder/plana/table_gen.go
+
+  # Inline shell overrides ensure inherited GOTOOLCHAIN, GOWORK, or GOFLAGS
+  # from the caller cannot switch toolchains, load an unrelated workspace, or
+  # mutate go.mod/go.sum outside explicit `task tidy`.
+  GO_ENV: 'GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly'
+  GOMODCACHE:
+    sh: 'GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly {{.GO}} env GOMODCACHE'
+  # `go run tool@version` asks the module proxy on every call. Looking in the
+  # module cache first lets installed tools run without network. Only for tools:
+  # `go get` and `go mod tidy` could miss new versions this way.
+  GO_RUN: 'GOPROXY="file://{{if eq OS "windows"}}/{{end}}{{toSlash .GOMODCACHE}}/cache/download,$({{.GO_ENV}} {{.GO}} env GOPROXY)" {{.GO}} run'
+  GOLANGCI_LINT: golangci-lint
+  LEFTHOOK: lefthook
+  GOVULNCHECK: '{{.GO_RUN}} golang.org/x/vuln/cmd/govulncheck@{{.GOVULNCHECK_VERSION}}'
+  ACTIONLINT: '{{.GO_RUN}} github.com/rhysd/actionlint/cmd/actionlint@{{.ACTIONLINT_VERSION}}'
+  GITLEAKS: '{{.GO_RUN}} github.com/zricethezav/gitleaks/v8@{{.GITLEAKS_VERSION}}'
+  EDITORCONFIG_CHECKER: editorconfig-checker
+  PINACT: pinact
+
+env:
+  # Default environment when unset in the caller; commands also enforce these
+  # inline via GO_ENV so inherited values cannot override them.
+  GOTOOLCHAIN: local
+  GOWORK: off
+  GOFLAGS: -mod=readonly
+
+tasks:
+  tool:verify:task:
+    internal: true
+    silent: true
+    run: once
+    cmds:
+      - |
+        set -eu
+        expected='{{.TASK_VERSION}}'
+        expected_bare="${expected#v}"
+        actual_raw="$({{.TASK}} --version)"
+        actual="$(printf '%s\n' "$actual_raw" | head -n 1 | tr -d '\r')"
+        case " $actual " in
+          *" $expected_bare "*|*" v$expected_bare "*) ;;
+          *)
+            echo "ERROR: task version mismatch: expected ${expected}, got ${actual}" >&2
+            exit 1
+            ;;
+        esac
+
+  tool:verify:golangci-lint:
+    internal: true
+    silent: true
+    run: once
+    cmds:
+      - |
+        set -eu
+        expected='{{.GOLANGCI_LINT_VERSION}}'
+        expected_bare="${expected#v}"
+        actual_raw="$({{.GO_ENV}} {{.GOLANGCI_LINT}} --version)"
+        actual="$(printf '%s\n' "$actual_raw" | head -n 1 | tr -d '\r')"
+        case " $actual " in
+          *" version $expected_bare "*|*" version v$expected_bare "*) ;;
+          *)
+            echo "ERROR: golangci-lint version mismatch: expected ${expected}, got ${actual}" >&2
+            exit 1
+            ;;
+        esac
+
+  tool:verify:lefthook:
+    internal: true
+    silent: true
+    run: once
+    cmds:
+      - |
+        set -eu
+        expected='{{.LEFTHOOK_VERSION}}'
+        expected_bare="${expected#v}"
+        actual_raw="$({{.LEFTHOOK}} version)"
+        actual="$(printf '%s\n' "$actual_raw" | head -n 1 | tr -d '\r')"
+        actual_bare="${actual#v}"
+        if [ "$actual_bare" != "$expected_bare" ]; then
+          echo "ERROR: lefthook version mismatch: expected ${expected}, got ${actual}" >&2
+          exit 1
+        fi
+
+  tool:verify:editorconfig-checker:
+    internal: true
+    silent: true
+    run: once
+    cmds:
+      - |
+        set -eu
+        expected='{{.EDITORCONFIG_CHECKER_VERSION}}'
+        expected_bare="${expected#v}"
+        actual_raw="$({{.EDITORCONFIG_CHECKER}} -version)"
+        actual="$(printf '%s\n' "$actual_raw" | head -n 1 | tr -d '\r')"
+        actual_bare="${actual#v}"
+        if [ "$actual_bare" != "$expected_bare" ]; then
+          echo "ERROR: editorconfig-checker version mismatch: expected ${expected}, got ${actual}" >&2
+          exit 1
+        fi
+
+  tool:verify:pinact:
+    internal: true
+    silent: true
+    run: once
+    cmds:
+      - |
+        set -eu
+        expected='{{.PINACT_VERSION}}'
+        expected_bare="${expected#v}"
+        actual_raw="$({{.PINACT}} version)"
+        actual="$(printf '%s\n' "$actual_raw" | head -n 1 | tr -d '\r')"
+        actual_bare="${actual#v}"
+        if [ "$actual_bare" != "$expected_bare" ]; then
+          echo "ERROR: pinact version mismatch: expected ${expected}, got ${actual}" >&2
+          exit 1
+        fi
+
+  doctor:
+    desc: Print and verify active Go and pinned repository tool versions
+    cmds:
+      - '{{.GO_ENV}} {{.GO}} version'
+      - '{{.TASK}} --version'
+      - task: tool:verify:task
+      - 'echo "Pinned tools: task={{.TASK_VERSION}} golangci-lint={{.GOLANGCI_LINT_VERSION}} lefthook={{.LEFTHOOK_VERSION}} govulncheck={{.GOVULNCHECK_VERSION}} actionlint={{.ACTIONLINT_VERSION}} gitleaks={{.GITLEAKS_VERSION}} editorconfig-checker={{.EDITORCONFIG_CHECKER_VERSION}} pinact={{.PINACT_VERSION}}"'
+      - '{{.GO_ENV}} {{.GOLANGCI_LINT}} --version'
+      - task: tool:verify:golangci-lint
+      - '{{.LEFTHOOK}} version'
+      - task: tool:verify:lefthook
+      - '{{.GO_ENV}} {{.ACTIONLINT}} -version'
+      - '{{.GO_ENV}} {{.GITLEAKS}} version'
+      - '{{.EDITORCONFIG_CHECKER}} -version'
+      - task: tool:verify:editorconfig-checker
+      - '{{.PINACT}} version'
+      - task: tool:verify:pinact
+      - '{{.GO_ENV}} {{.GOVULNCHECK}} -version'
+
+  build:
+    desc: Compile every package in the runtime module
+    cmds:
+      - '{{.GO_ENV}} {{.GO}} build ./...'
+
+  build:tools:
+    desc: Compile and link the generator CLI against Unicorn
+    deps: [unicorn:build]
+    cmds:
+      - |
+        set -eu
+        export GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly
+        uc_dir='{{.UNICORN_BUILD_DIR}}'
+        case "$uc_dir" in
+          /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+          *) uc_dir="{{.ROOT_DIR}}/$uc_dir" ;;
+        esac
+        out_bin='{{.GENERATOR_BIN}}'
+        case "$out_bin" in
+          /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+          *) out_bin="{{.ROOT_DIR}}/$out_bin" ;;
+        esac
+        mkdir -p "$(dirname "$out_bin")"
+        export CGO_ENABLED=1
+        export CGO_CFLAGS="-I{{.ROOT_DIR}}/unicorn/include"
+        export CGO_LDFLAGS="-L$uc_dir"
+        ld_path="${LD_LIBRARY_PATH:-}"
+        dyld_path="${DYLD_LIBRARY_PATH:-}"
+        export LD_LIBRARY_PATH="$uc_dir${ld_path:+:$ld_path}"
+        export DYLD_LIBRARY_PATH="$uc_dir${dyld_path:+:$dyld_path}"
+        export PATH="$uc_dir{{if eq OS "windows"}};{{else}}:{{end}}${PATH}"
+        {{.GO}} -C tools build -o "$out_bin" ./generator
+
+  tidy:
+    desc: Reconcile go.mod and go.sum with the imports in root and tools modules
+    cmds:
+      - |
+        set -eu
+        export GOTOOLCHAIN=local GOWORK=off
+        unset GOFLAGS
+        {{.GO}} mod tidy
+        {{.GO}} -C tools mod tidy
+
+  fmt:
+    desc: Apply the repository formatting rules (gci + gofumpt) across root and tools
+    deps: [tool:verify:golangci-lint]
+    cmds:
+      - '{{.GO_ENV}} {{.GOLANGCI_LINT}} fmt'
+
+  fmt:check:
+    desc: Fail if any Go source file is not formatted
+    deps: [tool:verify:golangci-lint]
+    cmds:
+      - '{{.GO_ENV}} {{.GOLANGCI_LINT}} fmt --diff {{.CLI_ARGS}}'
+
+  lint:config:
+    desc: Verify the golangci-lint configuration
+    deps: [tool:verify:golangci-lint]
+    cmds:
+      - '{{.GO_ENV}} {{.GOLANGCI_LINT}} config verify'
+
+  lint:tools:
+    desc: Run linters for the tools module across default and integration builds
+    deps: [tool:verify:golangci-lint]
+    dir: tools
+    cmds:
+      - '{{.GO_ENV}} {{.GOLANGCI_LINT}} run --config "{{.ROOT_DIR}}/.golangci.yml" --allow-serial-runners ./...'
+      - '{{.GO_ENV}} {{.GOLANGCI_LINT}} run --config "{{.ROOT_DIR}}/.golangci.yml" --allow-serial-runners --build-tags=integration ./...'
+
+  lint:
+    desc: Verify linter configuration and run linters for root and tools modules
+    cmds:
+      - task: lint:config
+      # Another run (worktree, hook) holds a lock for the whole machine: wait for it.
+      - '{{.GO_ENV}} {{.GOLANGCI_LINT}} run --allow-serial-runners ./...'
+      - '{{.GO_ENV}} {{.GOLANGCI_LINT}} run --allow-serial-runners --build-tags=integration ./...'
+      - task: lint:tools
+
+  vet:tools:
+    desc: Run go vet across default and integration builds for the tools module
+    cmds:
+      - '{{.GO_ENV}} {{.GO}} -C tools vet ./...'
+      - '{{.GO_ENV}} {{.GO}} -C tools vet -tags=integration ./...'
+
+  vet:
+    desc: Run go vet across default and integration builds for root and tools modules
+    cmds:
+      - '{{.GO_ENV}} {{.GO}} vet ./...'
+      - '{{.GO_ENV}} {{.GO}} vet -tags=integration ./...'
+      - task: vet:tools
+
+  vet:cross:
+    desc: Run go vet for cross-platform builds (Windows)
+    cmds:
+      - 'GOOS=windows CGO_ENABLED=0 {{.GO_ENV}} {{.GO}} vet ./...'
+
+  test:
+    desc: Run unit tests for the runtime library
+    cmds:
+      - '{{.GO_ENV}} {{.GO}} test -count=1 ./...'
+
+  test:race:
+    desc: Run runtime unit tests with the Go race detector and shuffled test order
+    cmds:
+      - '{{.GO_ENV}} {{.GO}} test -race -shuffle=on -count=1 ./...'
+
+  test:integration:
+    desc: Run runtime tests with integration build tags under the race detector
+    cmds:
+      - '{{.GO_ENV}} {{.GO}} test -race -shuffle=on -count=1 -tags=integration -timeout=15m ./...'
+
+  test:cover:
+    desc: Run runtime tests with a coverage profile and function summary
+    cmds:
+      - '{{.GO_ENV}} {{.GO}} test -race -shuffle=on -count=1 -coverprofile=coverage.out ./...'
+      - '{{.GO_ENV}} {{.GO}} tool cover -func=coverage.out'
+
+  mod:check:tools:
+    desc: Verify tools module metadata without changing it
+    cmds:
+      - '{{.GO_ENV}} {{.GO}} -C tools mod verify'
+      - '{{.GO_ENV}} {{.GO}} -C tools mod tidy -diff'
+
+  mod:check:
+    desc: Verify module metadata without changing it for root and tools modules
+    cmds:
+      - '{{.GO_ENV}} {{.GO}} mod verify'
+      - '{{.GO_ENV}} {{.GO}} mod tidy -diff'
+      - task: mod:check:tools
+
+  hooks:install:
+    desc: Install Git hooks managed by Lefthook
+    deps: [tool:verify:lefthook]
+    cmds:
+      - '{{.LEFTHOOK}} install'
+
+  hooks:check:
+    desc: Validate the Lefthook configuration
+    deps: [tool:verify:lefthook]
+    cmds:
+      - '{{.LEFTHOOK}} validate'
+
+  editorconfig:check:
+    desc: Verify repository files match .editorconfig rules
+    deps: [tool:verify:editorconfig-checker]
+    cmds:
+      - '{{.EDITORCONFIG_CHECKER}} {{.CLI_ARGS}}'
+
+  actions:lint:
+    desc: Lint GitHub Actions workflow files with actionlint
+    cmds:
+      - '{{.GO_ENV}} {{.ACTIONLINT}} {{.CLI_ARGS}}'
+
+  actions:pin:
+    desc: Pin GitHub Actions workflow references to full commit SHAs
+    deps: [tool:verify:pinact]
+    cmds:
+      - '{{.PINACT}} run {{.CLI_ARGS}}'
+
+  actions:pin:check:
+    desc: Verify all GitHub Actions workflow references are pinned to matching commit SHAs
+    deps: [tool:verify:pinact]
+    cmds:
+      - '{{.PINACT}} run --check --verify {{.CLI_ARGS}}'
+
+  secrets:check:
+    desc: Scan repository files for leaked secrets with gitleaks
+    cmds:
+      - '{{.GO_ENV}} {{.GITLEAKS}} dir --no-banner .'
+
+  secrets:staged:
+    desc: Scan staged Git changes for leaked secrets with gitleaks
+    cmds:
+      - '{{.GO_ENV}} {{.GITLEAKS}} git --staged --no-banner .'
+
+  files:size:check:
+    desc: Reject staged files larger than MAX_STAGED_FILE_BYTES (default 1 MiB)
+    cmds:
+      - |
+        set -euo pipefail
+        max_bytes='{{.MAX_STAGED_FILE_BYTES}}'
+        git diff --cached --no-renames --raw --no-abbrev --diff-filter=AM -z | {
+          set -f
+          failed=0
+          while IFS= read -r -d '' meta; do
+            [ -z "$meta" ] && continue
+            IFS= read -r -d '' path || {
+              echo "ERROR: Unexpected end of staged diff metadata" >&2
+              exit 1
+            }
+            set -- $meta
+            new_mode="${2:-}"
+            new_oid="${4:-}"
+            if [ "$new_mode" = "160000" ]; then
+              continue
+            fi
+            if [ -z "$new_oid" ]; then
+              echo "ERROR: Failed to parse staged blob metadata for $path" >&2
+              failed=1
+              continue
+            fi
+            if ! size="$(git cat-file -s "$new_oid")"; then
+              echo "ERROR: Failed to inspect staged blob size for $path ($new_oid)" >&2
+              failed=1
+              continue
+            fi
+            case "$size" in
+              ''|*[!0-9]*)
+                echo "ERROR: Invalid staged blob size for $path: $size" >&2
+                failed=1
+                continue
+                ;;
+            esac
+            if [ "$size" -gt "$max_bytes" ]; then
+              echo "ERROR: Staged file exceeds ${max_bytes} bytes: $path (${size} bytes)" >&2
+              failed=1
+            fi
+          done
+          exit "$failed"
+        }
+
+  commit-msg:
+    desc: Validate one Conventional Commits message file
+    cmds:
+      - cmd: |
+          first_line="$(head -n 1 '{{.CLI_ARGS}}')"
+          if printf '%s\n' "$first_line" | grep -Eq '^(Merge |Revert ")'; then
+            exit 0
+          fi
+          if ! printf '%s\n' "$first_line" | grep -Eq '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-zA-Z0-9._/-]+\))?(!)?: .+'; then
+            echo "ERROR: Commit message must follow Conventional Commits (for example, 'feat: add package')." >&2
+            echo "Got: $first_line" >&2
+            exit 1
+          fi
+        platforms: [linux, darwin]
+      - cmd: >-
+          powershell -NoProfile -NonInteractive -Command
+          "$first = (Get-Content -LiteralPath '{{.CLI_ARGS}}' -TotalCount 1);
+          if ($first.StartsWith('Merge ') -or $first.StartsWith('Revert ')) { exit 0 };
+          if ($first -notmatch '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-zA-Z0-9._/-]+\))?(!)?: .+')
+          { Write-Error ('Commit message must follow Conventional Commits. Got: ' + $first); exit 1 }"
+        platforms: [windows]
+
+  vulncheck:
+    desc: Run govulncheck against reachable packages in root and tools modules
+    cmds:
+      - '{{.GO_ENV}} {{.GOVULNCHECK}} -test ./...'
+      - '{{.GO_ENV}} {{.GOVULNCHECK}} -C tools -test ./...'
+
+  unicorn:patch:
+    desc: Apply repository patches required by the tools module
+    run: once
+    cmds:
+      - sh ./scripts/apply_patch.sh
+
+  unicorn:build:
+    desc: Build Unicorn for the tools module
+    run: once
+    deps: [unicorn:patch]
+    cmds:
+      - |
+        set -eu
+        uc_dir='{{.UNICORN_BUILD_DIR}}'
+        case "$uc_dir" in
+          /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+          *) uc_dir="{{.ROOT_DIR}}/$uc_dir" ;;
+        esac
+        {{.CMAKE}} -S unicorn -B "$uc_dir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DUNICORN_BUILD_SHARED=ON -DUNICORN_ARCH=aarch64
+        {{.CMAKE}} --build "$uc_dir" --config Release --parallel
+
+  test:tools:
+    desc: Run tests for the tools module against Unicorn
+    deps: [unicorn:build]
+    cmds:
+      - |
+        set -eu
+        export GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly
+        uc_dir='{{.UNICORN_BUILD_DIR}}'
+        case "$uc_dir" in
+          /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+          *) uc_dir="{{.ROOT_DIR}}/$uc_dir" ;;
+        esac
+        export CGO_ENABLED=1
+        export CGO_CFLAGS="-I{{.ROOT_DIR}}/unicorn/include"
+        export CGO_LDFLAGS="-L$uc_dir"
+        ld_path="${LD_LIBRARY_PATH:-}"
+        dyld_path="${DYLD_LIBRARY_PATH:-}"
+        export LD_LIBRARY_PATH="$uc_dir${ld_path:+:$ld_path}"
+        export DYLD_LIBRARY_PATH="$uc_dir${dyld_path:+:$dyld_path}"
+        export PATH="$uc_dir{{if eq OS "windows"}};{{else}}:{{end}}${PATH}"
+        {{.GO}} -C tools test -count=1 ./...
+
+  test:tools:race:
+    desc: Run tools module tests with the Go race detector and shuffled test order
+    deps: [unicorn:build]
+    cmds:
+      - |
+        set -eu
+        export GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly
+        uc_dir='{{.UNICORN_BUILD_DIR}}'
+        case "$uc_dir" in
+          /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+          *) uc_dir="{{.ROOT_DIR}}/$uc_dir" ;;
+        esac
+        export CGO_ENABLED=1
+        export CGO_CFLAGS="-I{{.ROOT_DIR}}/unicorn/include"
+        export CGO_LDFLAGS="-L$uc_dir"
+        ld_path="${LD_LIBRARY_PATH:-}"
+        dyld_path="${DYLD_LIBRARY_PATH:-}"
+        export LD_LIBRARY_PATH="$uc_dir${ld_path:+:$ld_path}"
+        export DYLD_LIBRARY_PATH="$uc_dir${dyld_path:+:$dyld_path}"
+        export PATH="$uc_dir{{if eq OS "windows"}};{{else}}:{{end}}${PATH}"
+        {{.GO}} -C tools test -race -shuffle=on -count=1 ./...
+
+  tools:ci:
+    desc: Run native build, link, vet, module, and race checks for the tools module
+    cmds:
+      - task: unicorn:build
+      - task: build:tools
+      - task: vet:tools
+      - task: mod:check:tools
+      - task: test:tools
+      - task: test:tools:race
+
+  generator:run:
+    internal: true
+    deps: [unicorn:build]
+    cmds:
+      - |
+        set -eu
+        export GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly
+        uc_dir='{{.UNICORN_BUILD_DIR}}'
+        case "$uc_dir" in
+          /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+          *) uc_dir="{{.ROOT_DIR}}/$uc_dir" ;;
+        esac
+        input_dir='{{.INPUT_DIR}}'
+        case "$input_dir" in
+          /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+          *) input_dir="{{.ROOT_DIR}}/$input_dir" ;;
+        esac
+        output_path='{{.OUTPUT}}'
+        case "$output_path" in
+          /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+          *) output_path="{{.ROOT_DIR}}/$output_path" ;;
+        esac
+        nl='
+        '
+        cr="$(printf '\r')"
+        raw_version="$(cat "$input_dir/version.txt"; printf x)"
+        version="${raw_version%x}"
+        version="${version%"$nl"}"
+        version="${version%"$cr"}"
+        export CGO_ENABLED=1
+        export CGO_CFLAGS="-I{{.ROOT_DIR}}/unicorn/include"
+        export CGO_LDFLAGS="-L$uc_dir"
+        ld_path="${LD_LIBRARY_PATH:-}"
+        dyld_path="${DYLD_LIBRARY_PATH:-}"
+        export LD_LIBRARY_PATH="$uc_dir${ld_path:+:$ld_path}"
+        export DYLD_LIBRARY_PATH="$uc_dir${dyld_path:+:$dyld_path}"
+        export PATH="$uc_dir{{if eq OS "windows"}};{{else}}:{{end}}${PATH}"
+        set -- -C tools run ./generator \
+          --package '{{.PKG}}' \
+          --library "$input_dir/libil2cpp.so" \
+          --offset "$input_dir/offset.txt" \
+          --version "$version" \
+          --output "$output_path"
+        if [ '{{.CHECK}}' = 'true' ]; then
+          set -- "$@" --check
+        fi
+        {{.GO}} "$@"
+
+  generate:arona:
+    desc: Generate the Arona encoder table from existing inputs
+    cmds:
+      - task: generator:run
+        vars:
+          PKG: arona
+          INPUT_DIR: '{{.ARONA_INPUT_DIR}}'
+          OUTPUT: '{{.ARONA_OUTPUT}}'
+          CHECK: 'false'
+
+  generate:plana:
+    desc: Generate the Plana encoder table from existing inputs
+    cmds:
+      - task: generator:run
+        vars:
+          PKG: plana
+          INPUT_DIR: '{{.PLANA_INPUT_DIR}}'
+          OUTPUT: '{{.PLANA_OUTPUT}}'
+          CHECK: 'false'
+
+  check:arona:
+    desc: Verify the generated Arona encoder table
+    cmds:
+      - task: generator:run
+        vars:
+          PKG: arona
+          INPUT_DIR: '{{.ARONA_INPUT_DIR}}'
+          OUTPUT: '{{.ARONA_OUTPUT}}'
+          CHECK: 'true'
+
+  check:plana:
+    desc: Verify the generated Plana encoder table
+    cmds:
+      - task: generator:run
+        vars:
+          PKG: plana
+          INPUT_DIR: '{{.PLANA_INPUT_DIR}}'
+          OUTPUT: '{{.PLANA_OUTPUT}}'
+          CHECK: 'true'
+
+  check:generated:
+    desc: Verify both generated encoder tables
+    cmds:
+      - task: check:arona
+      - task: check:plana
+
+  verify:
+    desc: Run root and tools verification
+    cmds:
+      - task: test
+      - task: test:race
+      - task: vet
+      - task: test:tools
+
+  ci:
+    desc: Run the foundation verification suite
+    cmds:
+      - task: tool:verify:task
+      - task: build
+      - task: vet
+      - task: vet:cross
+      - task: fmt:check
+      - task: lint
+      - task: mod:check
+      - task: hooks:check
+      - task: editorconfig:check
+      - task: actions:lint
+      - task: actions:pin:check
+      - task: secrets:check
+      - task: test:race
+
+  check:
+    desc: Alias for the foundation verification suite
+    cmds:
+      - task: ci

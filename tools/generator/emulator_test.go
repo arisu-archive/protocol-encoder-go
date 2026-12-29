@@ -119,6 +119,6 @@ func TestExtractRejectsNonAArch64Library(t *testing.T) {
 	binary.LittleEndian.PutUint16(image[18:], uint16(elf.EM_X86_64))
 
 	if _, err := extract(image, fixtureDispatcher, []uint32{1}); err == nil {
-		t.Errorf("extract(x86-64 library) error = nil, want rejection")
+		t.Error("extract(x86-64 library) error = nil, want rejection")
 	}
 }

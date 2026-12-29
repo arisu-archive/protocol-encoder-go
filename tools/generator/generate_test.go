@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -13,12 +12,26 @@ import (
 
 const protocolDigestPrefix = "// tablegen-protocol-sha256: "
 
+func newAronaOutputPath(t *testing.T) string {
+	t.Helper()
+	outputDir := filepath.Join(t.TempDir(), "arona")
+	mustMkdirAll(t, outputDir)
+	return filepath.Join(outputDir, "table_gen.go")
+}
+
+func assertFileContent(t *testing.T, path string, want []byte) {
+	t.Helper()
+	if !bytes.Equal(mustReadFile(t, path), want) {
+		t.Errorf("file %q content changed", path)
+	}
+}
+
 func tamperCellAndRecomputeBodyDigest(t *testing.T, source []byte) []byte {
 	t.Helper()
 	separator := []byte("\n\n")
 	splitIdx := bytes.Index(source, separator)
 	if splitIdx < 0 {
-		t.Fatalf("generated source missing header/body separator")
+		t.Fatal("generated source missing header/body separator")
 	}
 	header := source[:splitIdx]
 	body := slices.Clone(source[splitIdx+len(separator):])
@@ -26,7 +39,7 @@ func tamperCellAndRecomputeBodyDigest(t *testing.T, source []byte) []byte {
 	marker := []byte("0x")
 	cellIdx := bytes.Index(body, marker)
 	if cellIdx < 0 || cellIdx+10 > len(body) {
-		t.Fatalf("generated body missing hex table cell")
+		t.Fatal("generated body missing hex table cell")
 	}
 	digitIdx := cellIdx + 9
 	if body[digitIdx] == '0' {
@@ -42,7 +55,7 @@ func tamperCellAndRecomputeBodyDigest(t *testing.T, source []byte) []byte {
 	digestStart := bodyLineIdx + len(bodyDigestPrefix)
 	digestEnd := digestStart + sha256.Size*2
 	if digestEnd > len(header) {
-		t.Fatalf("generated header truncated body digest")
+		t.Fatal("generated header truncated body digest")
 	}
 
 	newDigest := fmt.Appendf(nil, "%x", sha256.Sum256(body))
@@ -57,169 +70,98 @@ func tamperCellAndRecomputeBodyDigest(t *testing.T, source []byte) []byte {
 
 func TestCheckRecomputesAndRejectsTamperedCacheHit(t *testing.T) {
 	workDir := t.TempDir()
-	libraryPath, offsetPath := writeFixtureInputs(t, workDir)
+	inputs := writeFixtureInputs(t, workDir)
 	outputDir := filepath.Join(workDir, "arona")
-	if err := os.MkdirAll(outputDir, 0o755); err != nil {
-		t.Fatalf("mkdir output dir: %v", err)
-	}
+	mustMkdirAll(t, outputDir)
 	outputPath := filepath.Join(outputDir, "table_gen.go")
 
 	baseArgs := []string{
 		"--package", "arona",
-		"--library", libraryPath,
-		"--offset", offsetPath,
+		"--library", inputs.libraryPath,
+		"--offset", inputs.offsetPath,
 		"--version", "1.0.0",
 		"--output", outputPath,
 	}
+	checkArgs := slices.Concat(baseArgs, []string{"--check"})
 
 	if err := executeFixtureGeneratorCommand(baseArgs...); err != nil {
 		t.Fatalf("initial generate error = %v, want nil", err)
 	}
-	validInfo, err := os.Stat(outputPath)
-	if err != nil {
-		t.Fatalf("stat generated output: %v", err)
-	}
-	validBytes, err := os.ReadFile(outputPath)
-	if err != nil {
-		t.Fatalf("read generated output: %v", err)
-	}
+	validInfo := mustStat(t, outputPath)
+	validBytes := mustReadFile(t, outputPath)
 
 	// Control: --check succeeds on the valid generated output without rewriting or modifying it.
-	if err := executeFixtureGeneratorCommand(append(slices.Clone(baseArgs), "--check")...); err != nil {
+	if err := executeFixtureGeneratorCommand(checkArgs...); err != nil {
 		t.Fatalf("--check on valid output error = %v, want nil", err)
 	}
-	afterValidInfo, err := os.Stat(outputPath)
-	if err != nil {
-		t.Fatalf("stat output after valid --check: %v", err)
-	}
-	if !os.SameFile(validInfo, afterValidInfo) {
-		t.Fatalf("--check replaced valid output file")
-	}
-	afterValidCheck, err := os.ReadFile(outputPath)
-	if err != nil {
-		t.Fatalf("read output after valid --check: %v", err)
-	}
-	if !bytes.Equal(afterValidCheck, validBytes) {
-		t.Fatalf("--check modified valid output")
-	}
+	assertFileUnchanged(t, outputPath, validInfo, validBytes)
 
 	// Tamper one table cell and update tablegen-body-sha256 so cache validation still passes.
 	tamperedBytes := tamperCellAndRecomputeBodyDigest(t, validBytes)
 	if bytes.Equal(tamperedBytes, validBytes) {
-		t.Fatalf("tampered copy unexpectedly identical to valid output")
+		t.Fatal("tampered copy unexpectedly identical to valid output")
 	}
-	if err := os.WriteFile(outputPath, tamperedBytes, generatedFileMode); err != nil {
-		t.Fatalf("write tampered output: %v", err)
-	}
-	tamperedInfo, err := os.Stat(outputPath)
-	if err != nil {
-		t.Fatalf("stat tampered output: %v", err)
-	}
+	mustWriteFile(t, outputPath, tamperedBytes, generatedFileMode)
+	tamperedInfo := mustStat(t, outputPath)
 
 	// Normal generation must still take the cache hit and leave the tampered copy untouched.
 	if err := executeFixtureGeneratorCommand(baseArgs...); err != nil {
 		t.Fatalf("normal generate on cache-valid tampered copy error = %v, want nil", err)
 	}
-	afterCacheHitInfo, err := os.Stat(outputPath)
-	if err != nil {
-		t.Fatalf("stat output after normal generate cache hit: %v", err)
-	}
-	if !os.SameFile(tamperedInfo, afterCacheHitInfo) {
-		t.Fatalf("normal generate replaced cache-valid output file")
-	}
-	afterCacheHit, err := os.ReadFile(outputPath)
-	if err != nil {
-		t.Fatalf("read output after normal generate cache hit: %v", err)
-	}
-	if !bytes.Equal(afterCacheHit, tamperedBytes) {
-		t.Fatalf("normal generate overwrote cache-valid file instead of hitting cache")
-	}
+	assertFileUnchanged(t, outputPath, tamperedInfo, tamperedBytes)
 
 	// --check must recompute from the library, reject the stale tampered copy, and leave it untouched.
-	err = executeFixtureGeneratorCommand(append(slices.Clone(baseArgs), "--check")...)
+	err := executeFixtureGeneratorCommand(checkArgs...)
 	if !errors.Is(err, errOutputStale) {
 		t.Fatalf("--check on tampered copy with updated body digest error = %v, want %v", err, errOutputStale)
 	}
-	afterRejectedInfo, err := os.Stat(outputPath)
-	if err != nil {
-		t.Fatalf("stat output after rejected --check: %v", err)
-	}
-	if !os.SameFile(tamperedInfo, afterRejectedInfo) {
-		t.Fatalf("--check replaced tampered output file on rejection")
-	}
-	afterRejectedCheck, err := os.ReadFile(outputPath)
-	if err != nil {
-		t.Fatalf("read output after rejected --check: %v", err)
-	}
-	if !bytes.Equal(afterRejectedCheck, tamperedBytes) {
-		t.Fatalf("--check modified tampered output on rejection")
-	}
+	assertFileUnchanged(t, outputPath, tamperedInfo, tamperedBytes)
 }
 
 func TestCheckFailureCasesAndNonWriting(t *testing.T) {
 	workDir := t.TempDir()
-	validLib, validOffset := writeFixtureInputs(t, workDir)
+	inputs := writeFixtureInputs(t, workDir)
 
 	emptyOffset := filepath.Join(workDir, "empty-offset.txt")
-	if err := os.WriteFile(emptyOffset, []byte("  \n\t "), 0o600); err != nil {
-		t.Fatalf("write empty offset: %v", err)
-	}
+	mustWriteFile(t, emptyOffset, []byte("  \n\t "), 0o600)
 	invalidOffset := filepath.Join(workDir, "invalid-offset.txt")
-	if err := os.WriteFile(invalidOffset, []byte("not-a-hex-number\n"), 0o600); err != nil {
-		t.Fatalf("write invalid offset: %v", err)
-	}
+	mustWriteFile(t, invalidOffset, []byte("not-a-hex-number\n"), 0o600)
 	outOfRangeOffset := filepath.Join(workDir, "ro-offset.txt")
-	if err := os.WriteFile(outOfRangeOffset, []byte("0x40\n"), 0o600); err != nil {
-		t.Fatalf("write out-of-range offset: %v", err)
-	}
+	mustWriteFile(t, outOfRangeOffset, []byte("0x40\n"), 0o600)
 	invalidLib := filepath.Join(workDir, "corrupt.so")
-	if err := os.WriteFile(invalidLib, []byte("not an elf binary"), 0o600); err != nil {
-		t.Fatalf("write corrupt library: %v", err)
-	}
+	mustWriteFile(t, invalidLib, []byte("not an elf binary"), 0o600)
 
 	t.Run("missing output file", func(t *testing.T) {
-		outputDir := filepath.Join(t.TempDir(), "arona")
-		if err := os.MkdirAll(outputDir, 0o755); err != nil {
-			t.Fatalf("mkdir output dir: %v", err)
-		}
-		outputPath := filepath.Join(outputDir, "table_gen.go")
+		outputPath := newAronaOutputPath(t)
 		err := executeGeneratorCommand(
 			"--package", "arona",
-			"--library", validLib,
-			"--offset", validOffset,
+			"--library", inputs.libraryPath,
+			"--offset", inputs.offsetPath,
 			"--version", "1.0.0",
 			"--output", outputPath,
 			"--check",
 		)
 		if err == nil {
-			t.Fatalf("--check with missing output file error = nil, want error")
+			t.Fatal("--check with missing output file error = nil, want error")
 		}
-		if _, statErr := os.Stat(outputPath); !os.IsNotExist(statErr) {
-			t.Fatalf("--check created missing output file (stat err = %v)", statErr)
-		}
+		assertFileNotExist(t, outputPath)
 	})
 
-	existingDir := filepath.Join(t.TempDir(), "arona")
-	if err := os.MkdirAll(existingDir, 0o755); err != nil {
-		t.Fatalf("mkdir existing dir: %v", err)
-	}
-	existingOutput := filepath.Join(existingDir, "table_gen.go")
+	existingOutput := newAronaOutputPath(t)
 	sentinel := []byte("// existing table sentinel\n")
-	if err := os.WriteFile(existingOutput, sentinel, generatedFileMode); err != nil {
-		t.Fatalf("write sentinel output: %v", err)
-	}
+	mustWriteFile(t, existingOutput, sentinel, generatedFileMode)
 
 	tests := []struct {
 		name        string
 		libraryPath string
 		offsetPath  string
 	}{
-		{name: "empty offset file", libraryPath: validLib, offsetPath: emptyOffset},
-		{name: "missing offset file", libraryPath: validLib, offsetPath: filepath.Join(workDir, "missing-offset.txt")},
-		{name: "invalid offset value", libraryPath: validLib, offsetPath: invalidOffset},
-		{name: "missing library file", libraryPath: filepath.Join(workDir, "missing.so"), offsetPath: validOffset},
-		{name: "invalid library file", libraryPath: invalidLib, offsetPath: validOffset},
-		{name: "dispatcher outside executable segment", libraryPath: validLib, offsetPath: outOfRangeOffset},
+		{name: "empty offset file", libraryPath: inputs.libraryPath, offsetPath: emptyOffset},
+		{name: "missing offset file", libraryPath: inputs.libraryPath, offsetPath: filepath.Join(workDir, "missing-offset.txt")},
+		{name: "invalid offset value", libraryPath: inputs.libraryPath, offsetPath: invalidOffset},
+		{name: "missing library file", libraryPath: filepath.Join(workDir, "missing.so"), offsetPath: inputs.offsetPath},
+		{name: "invalid library file", libraryPath: invalidLib, offsetPath: inputs.offsetPath},
+		{name: "dispatcher outside executable segment", libraryPath: inputs.libraryPath, offsetPath: outOfRangeOffset},
 	}
 
 	for _, tt := range tests {
@@ -235,44 +177,28 @@ func TestCheckFailureCasesAndNonWriting(t *testing.T) {
 			if err == nil {
 				t.Errorf("--check (%s) error = nil, want error", tt.name)
 			}
-			got, readErr := os.ReadFile(existingOutput)
-			if readErr != nil {
-				t.Fatalf("read existing output: %v", readErr)
-			}
-			if !bytes.Equal(got, sentinel) {
-				t.Errorf("--check (%s) altered existing output", tt.name)
-			}
+			assertFileContent(t, existingOutput, sentinel)
 		})
 	}
 }
 
 func TestGenerateEmptyOffsetSkipsAndErrorsPreserveExistingOutput(t *testing.T) {
 	workDir := t.TempDir()
-	validLib, validOffset := writeFixtureInputs(t, workDir)
+	inputs := writeFixtureInputs(t, workDir)
 
 	emptyOffset := filepath.Join(workDir, "empty-offset.txt")
-	if err := os.WriteFile(emptyOffset, []byte(" \t\r\n "), 0o600); err != nil {
-		t.Fatalf("write empty offset: %v", err)
-	}
+	mustWriteFile(t, emptyOffset, []byte(" \t\r\n "), 0o600)
 	invalidLib := filepath.Join(workDir, "corrupt.so")
-	if err := os.WriteFile(invalidLib, []byte("not an elf binary"), 0o600); err != nil {
-		t.Fatalf("write corrupt library: %v", err)
-	}
+	mustWriteFile(t, invalidLib, []byte("not an elf binary"), 0o600)
 
 	t.Run("empty offset skips and preserves existing output", func(t *testing.T) {
-		outputDir := filepath.Join(t.TempDir(), "arona")
-		if err := os.MkdirAll(outputDir, 0o755); err != nil {
-			t.Fatalf("mkdir output dir: %v", err)
-		}
-		outputPath := filepath.Join(outputDir, "table_gen.go")
+		outputPath := newAronaOutputPath(t)
 		sentinel := []byte("// keep existing table\n")
-		if err := os.WriteFile(outputPath, sentinel, generatedFileMode); err != nil {
-			t.Fatalf("write sentinel: %v", err)
-		}
+		mustWriteFile(t, outputPath, sentinel, generatedFileMode)
 
 		err := executeGeneratorCommand(
 			"--package", "arona",
-			"--library", validLib,
+			"--library", inputs.libraryPath,
 			"--offset", emptyOffset,
 			"--version", "1.0.0",
 			"--output", outputPath,
@@ -280,25 +206,15 @@ func TestGenerateEmptyOffsetSkipsAndErrorsPreserveExistingOutput(t *testing.T) {
 		if err != nil {
 			t.Fatalf("generate with empty offset error = %v, want nil", err)
 		}
-		got, readErr := os.ReadFile(outputPath)
-		if readErr != nil {
-			t.Fatalf("read output: %v", readErr)
-		}
-		if !bytes.Equal(got, sentinel) {
-			t.Errorf("generate with empty offset altered existing output")
-		}
+		assertFileContent(t, outputPath, sentinel)
 	})
 
 	t.Run("empty offset skips without creating missing output", func(t *testing.T) {
-		outputDir := filepath.Join(t.TempDir(), "arona")
-		if err := os.MkdirAll(outputDir, 0o755); err != nil {
-			t.Fatalf("mkdir output dir: %v", err)
-		}
-		outputPath := filepath.Join(outputDir, "table_gen.go")
+		outputPath := newAronaOutputPath(t)
 
 		err := executeGeneratorCommand(
 			"--package", "arona",
-			"--library", validLib,
+			"--library", inputs.libraryPath,
 			"--offset", emptyOffset,
 			"--version", "1.0.0",
 			"--output", outputPath,
@@ -306,39 +222,25 @@ func TestGenerateEmptyOffsetSkipsAndErrorsPreserveExistingOutput(t *testing.T) {
 		if err != nil {
 			t.Fatalf("generate with empty offset error = %v, want nil", err)
 		}
-		if _, statErr := os.Stat(outputPath); !os.IsNotExist(statErr) {
-			t.Errorf("generate with empty offset created file (stat err = %v)", statErr)
-		}
+		assertFileNotExist(t, outputPath)
 	})
 
 	t.Run("failed generation preserves existing output", func(t *testing.T) {
-		outputDir := filepath.Join(t.TempDir(), "arona")
-		if err := os.MkdirAll(outputDir, 0o755); err != nil {
-			t.Fatalf("mkdir output dir: %v", err)
-		}
-		outputPath := filepath.Join(outputDir, "table_gen.go")
+		outputPath := newAronaOutputPath(t)
 		sentinel := []byte("// previous valid table\n")
-		if err := os.WriteFile(outputPath, sentinel, generatedFileMode); err != nil {
-			t.Fatalf("write sentinel: %v", err)
-		}
+		mustWriteFile(t, outputPath, sentinel, generatedFileMode)
 
 		err := executeGeneratorCommand(
 			"--package", "arona",
 			"--library", invalidLib,
-			"--offset", validOffset,
+			"--offset", inputs.offsetPath,
 			"--version", "1.0.0",
 			"--output", outputPath,
 		)
 		if err == nil {
-			t.Fatalf("generate with invalid library error = nil, want error")
+			t.Fatal("generate with invalid library error = nil, want error")
 		}
-		got, readErr := os.ReadFile(outputPath)
-		if readErr != nil {
-			t.Fatalf("read output: %v", readErr)
-		}
-		if !bytes.Equal(got, sentinel) {
-			t.Errorf("failed generate altered existing output")
-		}
+		assertFileContent(t, outputPath, sentinel)
 	})
 }
 
@@ -387,6 +289,33 @@ func replaceProtocolDigestHeader(t *testing.T, source []byte, digest string) []b
 	return replaced
 }
 
+func stripProtocolDigestHeader(source []byte) []byte {
+	var stripped bytes.Buffer
+	for line := range bytes.SplitSeq(source, []byte{'\n'}) {
+		if bytes.HasPrefix(line, []byte(protocolDigestPrefix)) {
+			continue
+		}
+		stripped.Write(line)
+		stripped.WriteByte('\n')
+	}
+	return stripped.Bytes()
+}
+
+func duplicateProtocolDigestHeader(t *testing.T, source []byte) []byte {
+	t.Helper()
+	idx := bytes.Index(source, []byte(protocolDigestPrefix))
+	if idx < 0 {
+		t.Fatalf("source missing %q", protocolDigestPrefix)
+	}
+	lineEnd := bytes.IndexByte(source[idx:], '\n')
+	digestLine := source[idx : idx+lineEnd+1]
+	duplicated := make([]byte, 0, len(source)+len(digestLine))
+	duplicated = append(duplicated, source[:idx]...)
+	duplicated = append(duplicated, digestLine...)
+	duplicated = append(duplicated, source[idx:]...)
+	return duplicated
+}
+
 func firstUnusedProtocolID(protocols []uint32) uint32 {
 	var candidate uint32
 	for _, id := range protocols {
@@ -409,33 +338,27 @@ func TestCommittedTablesMatchProtocolDigest(t *testing.T) {
 	for _, pkg := range []string{"arona", "plana"} {
 		t.Run(pkg, func(t *testing.T) {
 			tablePath := filepath.Join(root, "pkg", "encoder", pkg, "table_gen.go")
-			source, err := os.ReadFile(tablePath)
-			if err != nil {
-				t.Fatalf("read committed table %q: %v", tablePath, err)
-			}
+			source := mustReadFile(t, tablePath)
 			protocols := protocolIDs(pkg)
 			if len(protocols) == 0 {
 				t.Fatalf("protocolIDs(%q) returned empty set", pkg)
 			}
-			if err := verifyTableProtocolDigest(source, protocols); err != nil {
-				t.Fatalf("committed %s table failed protocol digest check: %v", pkg, err)
+			if checkErr := verifyTableProtocolDigest(source, protocols); checkErr != nil {
+				t.Fatalf("committed %s table failed protocol digest check: %v", pkg, checkErr)
 			}
 		})
 	}
 
 	aronaTablePath := filepath.Join(root, "pkg", "encoder", "arona", "table_gen.go")
-	aronaSource, err := os.ReadFile(aronaTablePath)
-	if err != nil {
-		t.Fatalf("read committed table %q: %v", aronaTablePath, err)
-	}
+	aronaSource := mustReadFile(t, aronaTablePath)
 	aronaHeader := aronaSource[:min(len(aronaSource), 1024)]
 	aronaProtocols := protocolIDs("arona")
 
 	t.Run("rejects stale protocol digest header", func(t *testing.T) {
 		staleDigest := fmt.Sprintf("%x", hashProtocols(aronaProtocols[:len(aronaProtocols)-1]))
 		staleHeader := replaceProtocolDigestHeader(t, aronaHeader, staleDigest)
-		if err := verifyTableProtocolDigest(staleHeader, aronaProtocols); err == nil {
-			t.Errorf("verifyTableProtocolDigest(stale header) = nil, want mismatch error")
+		if checkErr := verifyTableProtocolDigest(staleHeader, aronaProtocols); checkErr == nil {
+			t.Error("verifyTableProtocolDigest(stale header) = nil, want mismatch error")
 		}
 	})
 
@@ -447,45 +370,27 @@ func TestCommittedTablesMatchProtocolDigest(t *testing.T) {
 		if len(extended) != len(aronaProtocols)+1 {
 			t.Fatalf("extended protocol set len = %d, want %d", len(extended), len(aronaProtocols)+1)
 		}
-		if err := verifyTableProtocolDigest(aronaHeader, extended); err == nil {
+		if checkErr := verifyTableProtocolDigest(aronaHeader, extended); checkErr == nil {
 			t.Errorf("verifyTableProtocolDigest(extra protocol ID %d) = nil, want mismatch error", extraID)
 		}
 	})
 
 	t.Run("rejects missing protocol ID", func(t *testing.T) {
 		shortened := slices.Clone(aronaProtocols[:len(aronaProtocols)-1])
-		if err := verifyTableProtocolDigest(aronaHeader, shortened); err == nil {
-			t.Errorf("verifyTableProtocolDigest(missing protocol ID) = nil, want mismatch error")
+		if checkErr := verifyTableProtocolDigest(aronaHeader, shortened); checkErr == nil {
+			t.Error("verifyTableProtocolDigest(missing protocol ID) = nil, want mismatch error")
 		}
 	})
 
 	t.Run("rejects missing digest header", func(t *testing.T) {
-		var stripped bytes.Buffer
-		for line := range bytes.SplitSeq(aronaHeader, []byte{'\n'}) {
-			if bytes.HasPrefix(line, []byte(protocolDigestPrefix)) {
-				continue
-			}
-			stripped.Write(line)
-			stripped.WriteByte('\n')
-		}
-		if err := verifyTableProtocolDigest(stripped.Bytes(), aronaProtocols); err == nil {
-			t.Errorf("verifyTableProtocolDigest(missing header) = nil, want error")
+		if checkErr := verifyTableProtocolDigest(stripProtocolDigestHeader(aronaHeader), aronaProtocols); checkErr == nil {
+			t.Error("verifyTableProtocolDigest(missing header) = nil, want error")
 		}
 	})
 
 	t.Run("rejects duplicate digest header", func(t *testing.T) {
-		idx := bytes.Index(aronaHeader, []byte(protocolDigestPrefix))
-		if idx < 0 {
-			t.Fatalf("source missing %q", protocolDigestPrefix)
-		}
-		lineEnd := bytes.IndexByte(aronaHeader[idx:], '\n')
-		digestLine := aronaHeader[idx : idx+lineEnd+1]
-		duplicated := make([]byte, 0, len(aronaHeader)+len(digestLine))
-		duplicated = append(duplicated, aronaHeader[:idx]...)
-		duplicated = append(duplicated, digestLine...)
-		duplicated = append(duplicated, aronaHeader[idx:]...)
-		if err := verifyTableProtocolDigest(duplicated, aronaProtocols); err == nil {
-			t.Errorf("verifyTableProtocolDigest(duplicate header) = nil, want error")
+		if checkErr := verifyTableProtocolDigest(duplicateProtocolDigestHeader(t, aronaHeader), aronaProtocols); checkErr == nil {
+			t.Error("verifyTableProtocolDigest(duplicate header) = nil, want error")
 		}
 	})
 }

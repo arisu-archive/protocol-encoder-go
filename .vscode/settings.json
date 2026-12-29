@@ -1,3 +1,11 @@
 {
-    "cmake.ignoreCMakeListsMissing": true
+  "cmake.ignoreCMakeListsMissing": true,
+  "go.lintTool": "golangci-lint-v2",
+  "go.lintFlags": [
+    "--fix"
+  ],
+  "gopls": {
+    "formatting.local": "github.com/arisu-archive/protocol-encoder-go",
+    "formatting.gofumpt": true
+  }
 }
