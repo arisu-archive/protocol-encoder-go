@@ -1,9 +1,9 @@
 github.com/Masterminds/semver/v3 v3.4.0 h1:Zog+i5UMtVoCU8oKka5P7i9q9HgrJeGzI9SA1Xbatp0=
 github.com/Masterminds/semver/v3 v3.4.0/go.mod h1:4V+yj/TJE1HU9XfppCwVMZq3I84lprf4nC11bSS5beM=
-github.com/arisu-archive/arona-flatbuffers v0.14.0 h1:aIlUORS8IauMENzLvpPB7vmUWhTySKlj357hyJ9t1xs=
-github.com/arisu-archive/arona-flatbuffers v0.14.0/go.mod h1:3CgJK/1xIkuR2o5bdsdaC3GonSz3DdrqdmbU+V5bcSs=
-github.com/arisu-archive/arona-protos v1.11.0 h1:r8qAeBNhBaeTdzbFaChsYwl4/4IOadWCd1PgScsZssc=
-github.com/arisu-archive/arona-protos v1.11.0/go.mod h1:waFJj6OJH09naDREm3CLyRkIdqibC2FiUbPe7WGwUi4=
+github.com/arisu-archive/arona-flatbuffers v0.15.0 h1:CiDptclnSQkpKcz0VWdvMYeCRT9IVVEHWBAeJA1C5vo=
+github.com/arisu-archive/arona-flatbuffers v0.15.0/go.mod h1:3CgJK/1xIkuR2o5bdsdaC3GonSz3DdrqdmbU+V5bcSs=
+github.com/arisu-archive/arona-protos v1.12.0 h1:opu5+R9IFx7P7wkUXMG/T1S144rFC3QyDZTQRMlCups=
+github.com/arisu-archive/arona-protos v1.12.0/go.mod h1:W+IfiCCtPEIk4AtbY1bFDGkOJXI5hPrQogE2ahEVYPo=
 github.com/arisu-archive/bluearchive-fbs-utils v0.0.0-20260824210021-d8b78076e87f h1:k2EoijG+Kk4IOVMDBA+pqkbecRyRjgvdH9CMCcZ1Jog=
 github.com/arisu-archive/bluearchive-fbs-utils v0.0.0-20260824210021-d8b78076e87f/go.mod h1:xVV8J56yx9gEu5a4x/zDMWpYyHuaoKT1pGoVA1za5X8=
 github.com/arisu-archive/mapx v1.1.0 h1:P64Cm983i6WhGPiy9m/zHRys08/MRpvwdy/eRgDxoQ8=
