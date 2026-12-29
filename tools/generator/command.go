@@ -20,6 +20,10 @@ type config struct {
 }
 
 func newCommand() *cobra.Command {
+	return newCommandWithProtocols(protocolIDs)
+}
+
+func newCommandWithProtocols(loadProtocols func(string) []uint32) *cobra.Command {
 	var cfg config
 	cmd := &cobra.Command{
 		Use:           "protocol-tablegen",
@@ -27,12 +31,12 @@ func newCommand() *cobra.Command {
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		RunE: func(_ *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			resolved, err := cfg.resolve()
 			if err != nil {
 				return err
 			}
-			return run(resolved)
+			return run(resolved, cmd.OutOrStdout(), loadProtocols)
 		},
 	}
 	flags := cmd.Flags()
@@ -65,7 +69,7 @@ func (cfg config) resolve() (config, error) {
 		if err != nil {
 			return config{}, err
 		}
-		cfg.outputPath = filepath.Join(root, cfg.packageName, "table_gen.go")
+		cfg.outputPath = filepath.Join(root, "pkg", "encoder", cfg.packageName, "table_gen.go")
 	}
 	if cfg.libraryPath == "" || cfg.offsetPath == "" || strings.TrimSpace(cfg.version) == "" {
 		return config{}, errors.New("--library, --offset, and --version are required")

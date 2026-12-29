@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strconv"
@@ -16,16 +18,21 @@ import (
 
 const routeCount = 99
 
-func run(cfg config) error {
+var errOutputStale = errors.New("generated output is stale")
+
+func run(cfg config, out io.Writer, loadProtocols func(string) []uint32) error {
 	offset, empty, err := readOffset(cfg.offsetPath)
 	if err != nil {
 		return err
 	}
 	if empty {
-		return reportf("skipped: empty offset file %s\n", cfg.offsetPath)
+		if cfg.check {
+			return fmt.Errorf("empty offset file %q", cfg.offsetPath)
+		}
+		return reportf(out, "skipped: empty offset file %s\n", cfg.offsetPath)
 	}
 
-	protocols := protocolIDs(cfg.packageName)
+	protocols := loadProtocols(cfg.packageName)
 	protocolHash := hashProtocols(protocols)
 	image, err := os.ReadFile(cfg.libraryPath)
 	if err != nil {
@@ -43,11 +50,8 @@ func run(cfg config) error {
 	if err != nil {
 		return err
 	}
-	if validCache(current, prefix) {
-		if cfg.check {
-			return reportf("verified %s\n", cfg.outputPath)
-		}
-		return reportf("cache hit: %s\n", cfg.outputPath)
+	if !cfg.check && validCache(current, prefix) {
+		return reportf(out, "cache hit: %s\n", cfg.outputPath)
 	}
 
 	result, err := extract(image, offset, protocols)
@@ -60,14 +64,14 @@ func run(cfg config) error {
 	}
 	if cfg.check {
 		if !bytes.Equal(current, source) {
-			return fmt.Errorf("generated output is stale: %s", cfg.outputPath)
+			return fmt.Errorf("%w: %s", errOutputStale, cfg.outputPath)
 		}
-		return reportf("verified %s\n", cfg.outputPath)
+		return reportf(out, "verified %s\n", cfg.outputPath)
 	}
 	if err := writeAtomic(cfg.outputPath, source); err != nil {
 		return err
 	}
-	return reportf("wrote %s\n", cfg.outputPath)
+	return reportf(out, "wrote %s\n", cfg.outputPath)
 }
 
 func readOffset(path string) (uint64, bool, error) {
@@ -114,8 +118,8 @@ func hashProtocols(protocols []uint32) [sha256.Size]byte {
 	return sha256.Sum256(data)
 }
 
-func reportf(formatText string, args ...any) error {
-	if _, err := fmt.Fprintf(os.Stdout, formatText, args...); err != nil {
+func reportf(out io.Writer, formatText string, args ...any) error {
+	if _, err := fmt.Fprintf(out, formatText, args...); err != nil {
 		return fmt.Errorf("write status: %w", err)
 	}
 	return nil
